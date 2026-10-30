@@ -1,8 +1,17 @@
 const express = require('express');
+const db = require('./db');
 const app = express();
 
-app.get('/', (req, res) => {
-  res.send('Hello World!');
+app.use(express.static('public'));
+
+app.get('/api/desserts', async (req, res) => {
+  try {
+    const [rows] = await db.query('SELECT * FROM dessert');
+    res.json(rows);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
 });
 
 app.listen(3000, () => {

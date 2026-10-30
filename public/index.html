@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Dessert Orders</title>
+</head>
+<body>
+  <h1>Dessert Orders</h1>
+  <h2>Menu</h2>
+  <ul id="dessert-list"></ul>
+
+  <script>
+    async function loadDesserts() {
+      const res = await fetch('/api/desserts');
+      const desserts = await res.json();
+      const list = document.getElementById('dessert-list');
+      list.innerHTML = '';
+
+      desserts.forEach(d => {
+        const li = document.createElement('li');
+        li.textContent = d.name + ' - ₱' + d.price;
+        list.appendChild(li);
+      });
+    }
+
+    loadDesserts();
+  </script>
+</body>
+</html>
