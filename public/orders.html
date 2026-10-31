@@ -7,6 +7,15 @@
   <p><a href="/">← Menu</a></p>
   <h1>Orders</h1>
 
+  <h2>New customer</h2>
+<form id="customer-form">
+  <input id="c-name" placeholder="Name" required>
+  <input id="c-phone" placeholder="Phone">
+  <input id="c-address" placeholder="Address">
+  <button type="submit">Add customer</button>
+</form>
+<p id="customer-message"></p>
+
   <h2>New order</h2>
   <form id="order-form">
     <select id="customer" required></select>
@@ -27,6 +36,28 @@
   <ul id="order-list"></ul>
 
   <script>
+    document.getElementById('customer-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = {
+        name: document.getElementById('c-name').value,
+        phone: document.getElementById('c-phone').value.trim() || null,
+        address: document.getElementById('c-address').value.trim() || null
+    };
+
+  const res = await fetch('/api/customers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  document.getElementById('customer-message').textContent = data.message || data.error;
+
+  if (res.ok) {
+    e.target.reset();
+    loadCustomers();
+  }
+});
+
     async function loadCustomers() {
       const res = await fetch('/api/customers');
       const customers = await res.json();
@@ -57,18 +88,41 @@
       });
     }
 
-    async function loadOrders() {
-      const res = await fetch('/api/orders');
-      const orders = await res.json();
-      const list = document.getElementById('order-list');
-      list.innerHTML = '';
-      orders.forEach(o => {
-        const li = document.createElement('li');
-        li.textContent = '#' + o.order_id + ' · ' + o.customer + ' · ' +
-          new Date(o.due_date).toLocaleString() + ' · ' + o.status + ' · ₱' + o.total;
-        list.appendChild(li);
+   async function loadOrders() {
+  const res = await fetch('/api/orders');
+  const orders = await res.json();
+  const list = document.getElementById('order-list');
+  list.innerHTML = '';
+
+  orders.forEach(o => {
+    const li = document.createElement('li');
+    li.append('#' + o.order_id + ' · ' + o.customer + ' · ' +
+      new Date(o.due_date).toLocaleString() + ' · ₱' + o.total + ' · ');
+
+    const sel = document.createElement('select');
+    ['pending', 'baking', 'ready', 'completed', 'cancelled'].forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s;
+      opt.textContent = s;
+      if (s === o.status) opt.selected = true;
+      sel.appendChild(opt);
+    });
+
+    sel.addEventListener('change', async () => {
+      const r = await fetch('/api/orders/' + o.order_id + '/status', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: sel.value })
       });
-    }
+      const data = await r.json();
+      document.getElementById('message').textContent = data.message || data.error;
+      if (!r.ok) loadOrders();
+    });
+
+    li.appendChild(sel);
+    list.appendChild(li);
+  });
+}
 
     document.getElementById('order-form').addEventListener('submit', async (e) => {
       e.preventDefault();

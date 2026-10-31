@@ -4,6 +4,30 @@ const app = express();
 app.use(express.json());
 app.use(express.static('public'));
 
+const STATUSES = ['pending', 'baking', 'ready', 'completed', 'cancelled'];
+
+app.patch('/api/orders/:id/status', async (req, res) => {
+  const { status } = req.body;
+
+  if (!STATUSES.includes(status)) {
+    return res.status(400).json({ error: 'Invalid status' });
+  }
+
+  try {
+    const [result] = await db.query(
+      'UPDATE orders SET status = ? WHERE order_id = ?',
+      [status, req.params.id]
+    );
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+    res.json({ message: 'Status updated' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
 app.get('/api/desserts', async (req, res) => {
   try {
     const [rows] = await db.query('SELECT * FROM dessert');
@@ -55,6 +79,25 @@ app.get('/api/orders', async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Database error' });
+  }
+});
+
+app.post('/api/customers', async (req, res) => {
+  const { name, phone = null, address = null } = req.body;
+
+  if (!name || !name.trim()) {
+    return res.status(400).json({ error: 'Name is required' });
+  }
+
+  try {
+    const [result] = await db.query(
+      'INSERT INTO customer (name, phone, address) VALUES (?, ?, ?)',
+      [name.trim(), phone, address]
+    );
+    res.status(201).json({ message: 'Customer added', customer_id: result.insertId });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Could not add customer' });
   }
 });
 
