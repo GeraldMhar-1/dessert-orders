@@ -111,6 +111,62 @@ async function showDetails(id) {
   add('p', 'Delivery fee: ₱' + o.delivery_fee);
 }
   add('p', 'Total: ₱' + o.total);
+
+  add('h3', 'Payments');
+if (o.payments.length === 0) {
+  add('p', 'No payments yet');
+} else {
+  const pl = document.createElement('ul');
+  o.payments.forEach(p => {
+    const li = document.createElement('li');
+    li.textContent = '₱' + p.amount + ' · ' + p.method + ' · ' +
+      new Date(p.paid_date).toLocaleDateString();
+    pl.appendChild(li);
+  });
+  box.appendChild(pl);
+}
+add('p', 'Paid: ₱' + o.paid + ' · Balance: ₱' + o.balance);
+
+if (Number(o.balance) > 0) {
+  const form = document.createElement('form');
+
+  const amt = document.createElement('input');
+  amt.type = 'number';
+  amt.step = '0.01';
+  amt.min = '0.01';
+  amt.max = o.balance;
+  amt.placeholder = 'Amount (₱)';
+  amt.required = true;
+
+  const method = document.createElement('select');
+  ['cash', 'gcash', 'bank transfer', 'other'].forEach(m => {
+    const opt = document.createElement('option');
+    opt.value = m;
+    opt.textContent = m;
+    method.appendChild(opt);
+  });
+
+  const btn = document.createElement('button');
+  btn.type = 'submit';
+  btn.textContent = 'Record payment';
+
+  form.append(amt, ' ', method, ' ', btn);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await fetch('/api/orders/' + id + '/payments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: Number(amt.value), method: method.value })
+    });
+    const data = await r.json();
+    document.getElementById('message').textContent = data.message || data.error;
+    if (r.ok) {
+      showDetails(id);
+      loadOrders();
+    }
+  });
+  box.appendChild(form);
+}
 }
 
     function updateDelivery() {
@@ -160,7 +216,8 @@ async function showDetails(id) {
   orders.forEach(o => {
     const li = document.createElement('li');
     li.append('#' + o.order_id + ' · ' + o.customer + ' · ' +
-      new Date(o.due_date).toLocaleString() + ' · ₱' + o.total + ' · ');
+    new Date(o.due_date).toLocaleString() + ' · ₱' + o.total + ' · ' +
+    (Number(o.balance) > 0 ? 'owes ₱' + o.balance : 'paid') + ' · ');
 
     const sel = document.createElement('select');
     ['pending', 'baking', 'ready', 'completed', 'cancelled'].forEach(s => {
