@@ -24,6 +24,10 @@
       <option value="pickup">Pickup</option>
       <option value="delivery">Delivery</option>
     </select>
+    <div id="delivery-fields" hidden>
+        <input id="delivery-address" placeholder="Delivery address">
+        <input id="delivery-fee" type="number" step="0.01" min="0" placeholder="Delivery fee (₱)">
+    </div>
     <h3>Desserts</h3>
     <div id="items"></div>
     <label>Discount (₱) <input id="discount" type="number" step="0.01" min="0" value="0"></label>
@@ -31,6 +35,8 @@
     <button type="submit">Save order</button>
   </form>
   <p id="message"></p>
+
+  <div id="details"></div>
 
   <h2>All orders</h2>
   <ul id="order-list"></ul>
@@ -41,7 +47,10 @@
     const body = {
         name: document.getElementById('c-name').value,
         phone: document.getElementById('c-phone').value.trim() || null,
-        address: document.getElementById('c-address').value.trim() || null
+        address: document.getElementById('c-address').value.trim() || null,
+        delivery_address: document.getElementById('delivery-address').value.trim() || null,
+        delivery_fee: document.getElementById('delivery-fee').value === ''
+        ? null : Number(document.getElementById('delivery-fee').value),
     };
 
   const res = await fetch('/api/customers', {
@@ -54,9 +63,63 @@
 
   if (res.ok) {
     e.target.reset();
+    updateDelivery();
     loadCustomers();
   }
 });
+
+async function showDetails(id) {
+  const res = await fetch('/api/orders/' + id);
+  const o = await res.json();
+  const box = document.getElementById('details');
+  box.innerHTML = '';
+
+  if (!res.ok) {
+    box.textContent = o.error;
+    return;
+  }
+
+  const add = (tag, text) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    box.appendChild(el);
+  };
+
+  add('h2', 'Order #' + o.order_id);
+  add('p', o.customer + (o.phone ? ' · ' + o.phone : ''));
+  add('p', 'Due: ' + new Date(o.due_date).toLocaleString() +
+    ' · ' + o.fulfillment_type + ' · ' + o.status);
+  if (o.fulfillment_type === 'delivery') {
+    add('p', 'Deliver to: ' + o.delivery_address);
+  }
+
+  const ul = document.createElement('ul');
+  o.items.forEach(i => {
+    const li = document.createElement('li');
+    li.textContent = i.quantity + ' × ' + i.name +
+      ' @ ₱' + i.unit_price + ' = ₱' + i.line_total;
+    ul.appendChild(li);
+  });
+  box.appendChild(ul);
+
+  add('p', 'Subtotal: ₱' + o.subtotal);
+  if (Number(o.discount_amount) > 0) {
+    add('p', 'Discount: -₱' + o.discount_amount +
+      (o.discount_note ? ' (' + o.discount_note + ')' : ''));
+  }
+  if (Number(o.delivery_fee) > 0) {
+  add('p', 'Delivery fee: ₱' + o.delivery_fee);
+}
+  add('p', 'Total: ₱' + o.total);
+}
+
+    function updateDelivery() {
+        const isDelivery = document.getElementById('fulfillment').value === 'delivery';
+        document.getElementById('delivery-fields').hidden = !isDelivery;
+        document.getElementById('delivery-address').required = isDelivery;
+        document.getElementById('delivery-fee').required = isDelivery;
+    }
+    document.getElementById('fulfillment').addEventListener('change', updateDelivery);
 
     async function loadCustomers() {
       const res = await fetch('/api/customers');
@@ -120,6 +183,11 @@
     });
 
     li.appendChild(sel);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'View';
+    btn.addEventListener('click', () => showDetails(o.order_id));
+    li.append(' ', btn);
     list.appendChild(li);
   });
 }

@@ -28,6 +28,35 @@ app.patch('/api/orders/:id/status', async (req, res) => {
   }
 });
 
+app.get('/api/orders/:id', async (req, res) => {
+  try {
+    const [orders] = await db.query(
+      `SELECT o.*, c.name AS customer, c.phone
+       FROM orders o
+       JOIN customer c ON o.customer_id = c.customer_id
+       WHERE o.order_id = ?`,
+      [req.params.id]
+    );
+    if (orders.length === 0) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    const [items] = await db.query(
+      `SELECT d.name, oi.quantity, oi.unit_price,
+              oi.quantity * oi.unit_price AS line_total
+       FROM order_item oi
+       JOIN dessert d ON oi.dessert_id = d.dessert_id
+       WHERE oi.order_id = ?`,
+      [req.params.id]
+    );
+
+    res.json({ ...orders[0], items });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
 app.get('/api/desserts', async (req, res) => {
   try {
     const [rows] = await db.query('SELECT * FROM dessert');
@@ -103,9 +132,10 @@ app.post('/api/customers', async (req, res) => {
 
 app.post('/api/orders', async (req, res) => {
   const {
-    customer_id, due_date, fulfillment_type = 'pickup',
-    discount_amount = 0, discount_note = null, items
-  } = req.body;
+  customer_id, due_date, fulfillment_type = 'pickup',
+  discount_amount = 0, discount_note = null, items,
+  delivery_address = null, delivery_fee = null
+} = req.body;
 
   if (!customer_id || !due_date || !Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'Customer, due date, and at least one dessert are required' });
@@ -113,6 +143,20 @@ app.post('/api/orders', async (req, res) => {
   if (items.some(i => !Number.isInteger(i.quantity) || i.quantity < 1)) {
     return res.status(400).json({ error: 'Quantities must be whole numbers of 1 or more' });
   }
+  if (!['pickup', 'delivery'].includes(fulfillment_type)) {
+  return res.status(400).json({ error: 'Fulfillment must be pickup or delivery' });
+}
+
+const isDelivery = fulfillment_type === 'delivery';
+const fee = isDelivery ? Number(delivery_fee) : 0;
+const address = isDelivery ? (delivery_address || '').trim() : null;
+
+if (isDelivery && (delivery_fee === null || delivery_fee === '' || isNaN(fee) || fee < 0)) {
+  return res.status(400).json({ error: 'A delivery fee is required for deliveries' });
+}
+if (isDelivery && !address) {
+  return res.status(400).json({ error: 'A delivery address is required for deliveries' });
+}
 
   const conn = await db.getConnection();
   try {
@@ -132,16 +176,17 @@ app.post('/api/orders', async (req, res) => {
     const subtotal = Math.round(
       items.reduce((sum, i) => sum + prices[i.dessert_id] * i.quantity, 0) * 100
     ) / 100;
-    const total = Math.round((subtotal - discount_amount) * 100) / 100;
+    const total = Math.round((subtotal - discount_amount + fee) * 100) / 100;
     if (total < 0) throw new Error('Discount is larger than the subtotal');
 
     const [result] = await conn.query(
       `INSERT INTO orders
-         (customer_id, user_id, due_date, fulfillment_type, subtotal, discount_amount, discount_note, total)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [customer_id, 1, due_date, fulfillment_type, subtotal, discount_amount, discount_note, total]
+        (customer_id, user_id, due_date, fulfillment_type, delivery_address,
+          delivery_fee, subtotal, discount_amount, discount_note, total)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [customer_id, 1, due_date, fulfillment_type, address, fee,
+      subtotal, discount_amount, discount_note, total]
     );
-
     const rows = items.map(i => [result.insertId, i.dessert_id, i.quantity, prices[i.dessert_id]]);
     await conn.query(
       'INSERT INTO order_item (order_id, dessert_id, quantity, unit_price) VALUES ?', [rows]
