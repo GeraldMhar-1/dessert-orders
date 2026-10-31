@@ -1,7 +1,71 @@
+require('dotenv').config();
+const session = require('express-session');
+const bcrypt = require('bcryptjs');
 const express = require('express');
 const db = require('./db');
 const app = express();
 app.use(express.json());
+app.use(session({
+  secret: process.env.SESSION_SECRET,
+  resave: false,
+  saveUninitialized: false,
+  cookie: { httpOnly: true, sameSite: 'lax', maxAge: 8 * 60 * 60 * 1000 }
+}));
+
+function requireAdmin(req, res, next) {
+  if (req.session.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Admins only' });
+  }
+  next();
+}
+
+app.post('/api/login', async (req, res) => {
+  const { username, password } = req.body;
+  if (!username || !password) {
+    return res.status(400).json({ error: 'Username and password are required' });
+  }
+
+  try {
+    const [rows] = await db.query(
+      'SELECT user_id, username, password_hash, role FROM user_account WHERE username = ?',
+      [username]
+    );
+    const user = rows[0];
+
+    let ok = false;
+    try { ok = user && await bcrypt.compare(password, user.password_hash); } catch { ok = false; }
+
+    if (!ok) {
+      return res.status(401).json({ error: 'Wrong username or password' });
+    }
+
+    req.session.regenerate((err) => {
+      if (err) return res.status(500).json({ error: 'Login failed' });
+      req.session.user = { user_id: user.user_id, username: user.username, role: user.role };
+      res.json(req.session.user);
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+app.post('/api/logout', (req, res) => {
+  req.session.destroy(() => {
+    res.clearCookie('connect.sid');
+    res.json({ message: 'Logged out' });
+  });
+});
+
+// Everything below this line needs a logged-in user
+app.use('/api', (req, res, next) => {
+  if (!req.session.user) {
+    return res.status(401).json({ error: 'Please log in' });
+  }
+  next();
+});
+
+app.get('/api/me', (req, res) => res.json(req.session.user));
 app.use(express.static('public'));
 
 const METHODS = ['cash', 'gcash', 'bank transfer', 'other'];
@@ -116,7 +180,7 @@ app.get('/api/desserts', async (req, res) => {
   }
 });
 
-app.post('/api/desserts', async (req, res) => {
+app.post('/api/desserts', requireAdmin, async (req, res) => {
   const { name, price } = req.body;
 
   if (!name || isNaN(price) || price < 0) {
@@ -236,7 +300,7 @@ if (isDelivery && !address) {
         (customer_id, user_id, due_date, fulfillment_type, delivery_address,
           delivery_fee, subtotal, discount_amount, discount_note, total)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [customer_id, 1, due_date, fulfillment_type, address, fee,
+      [customer_id, req.session.user.user_id, due_date, fulfillment_type, address, fee,
       subtotal, discount_amount, discount_note, total]
     );
     const rows = items.map(i => [result.insertId, i.dessert_id, i.quantity, prices[i.dessert_id]]);

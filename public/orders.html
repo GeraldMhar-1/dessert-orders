@@ -4,42 +4,44 @@
   <title>Orders</title>
 </head>
 <body>
-  <p><a href="/">← Menu</a></p>
-  <h1>Orders</h1>
+    <div id="auth-bar"></div>
+    <script src="/auth.js"></script>
+    <p><a href="/">← Menu</a></p>
+    <h1>Orders</h1>
 
-  <h2>New customer</h2>
-<form id="customer-form">
-  <input id="c-name" placeholder="Name" required>
-  <input id="c-phone" placeholder="Phone">
-  <input id="c-address" placeholder="Address">
-  <button type="submit">Add customer</button>
-</form>
-<p id="customer-message"></p>
+    <h2>New customer</h2>
+    <form id="customer-form">
+    <input id="c-name" placeholder="Name" required>
+    <input id="c-phone" placeholder="Phone">
+    <input id="c-address" placeholder="Address">
+    <button type="submit">Add customer</button>
+    </form>
+    <p id="customer-message"></p>
 
-  <h2>New order</h2>
-  <form id="order-form">
-    <select id="customer" required></select>
-    <label>Due <input id="due" type="datetime-local" required></label>
-    <select id="fulfillment">
-      <option value="pickup">Pickup</option>
-      <option value="delivery">Delivery</option>
-    </select>
-    <div id="delivery-fields" hidden>
-        <input id="delivery-address" placeholder="Delivery address">
-        <input id="delivery-fee" type="number" step="0.01" min="0" placeholder="Delivery fee (₱)">
-    </div>
-    <h3>Desserts</h3>
-    <div id="items"></div>
-    <label>Discount (₱) <input id="discount" type="number" step="0.01" min="0" value="0"></label>
-    <input id="discount-note" placeholder="Discount note (optional)">
-    <button type="submit">Save order</button>
-  </form>
-  <p id="message"></p>
+    <h2>New order</h2>
+    <form id="order-form">
+        <select id="customer" required></select>
+        <label>Due <input id="due" type="datetime-local" required></label>
+        <select id="fulfillment">
+        <option value="pickup">Pickup</option>
+        <option value="delivery">Delivery</option>
+        </select>
+        <div id="delivery-fields" hidden>
+            <input id="delivery-address" placeholder="Delivery address">
+            <input id="delivery-fee" type="number" step="0.01" min="0" placeholder="Delivery fee (₱)">
+        </div>
+        <h3>Desserts</h3>
+        <div id="items"></div>
+        <label>Discount (₱) <input id="discount" type="number" step="0.01" min="0" value="0"></label>
+        <input id="discount-note" placeholder="Discount note (optional)">
+        <button type="submit">Save order</button>
+    </form>
+    <p id="message"></p>
 
-  <div id="details"></div>
+    <div id="details"></div>
 
-  <h2>All orders</h2>
-  <ul id="order-list"></ul>
+    <h2>All orders</h2>
+    <ul id="order-list"></ul>
 
   <script>
     document.getElementById('customer-form').addEventListener('submit', async (e) => {

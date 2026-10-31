@@ -4,17 +4,23 @@
   <title>Dessert Orders</title>
 </head>
 <body>
+  <div id="auth-bar"></div>
+  <script src="/auth.js"></script>
   <h1>Dessert Orders</h1>
   <p><a href="./orders.html">Orders →</a></p>
   <h2>Menu</h2>
   <ul id="dessert-list"></ul>
-  <h2>Add a dessert</h2>
-<form id="dessert-form">
-  <input id="name" placeholder="Name" required>
-  <input id="price" type="number" step="0.01" min="0" placeholder="Price" required>
-  <button type="submit">Add</button>
-</form>
-<p id="message"></p>
+
+  <div class="admin-only">
+      <h2>Add a dessert</h2>
+      <form id="dessert-form">
+        <input id="name" placeholder="Name" required>
+        <input id="price" type="number" step="0.01" min="0" placeholder="Price" required>
+        <button type="submit">Add</button>
+      </form>
+      <p id="message"></p>
+  </div>
+  
 
   <script>
     async function loadDesserts() {
