@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Orders</title>
+</head>
+<body>
+  <p><a href="/">← Menu</a></p>
+  <h1>Orders</h1>
+
+  <h2>New order</h2>
+  <form id="order-form">
+    <select id="customer" required></select>
+    <label>Due <input id="due" type="datetime-local" required></label>
+    <select id="fulfillment">
+      <option value="pickup">Pickup</option>
+      <option value="delivery">Delivery</option>
+    </select>
+    <h3>Desserts</h3>
+    <div id="items"></div>
+    <label>Discount (₱) <input id="discount" type="number" step="0.01" min="0" value="0"></label>
+    <input id="discount-note" placeholder="Discount note (optional)">
+    <button type="submit">Save order</button>
+  </form>
+  <p id="message"></p>
+
+  <h2>All orders</h2>
+  <ul id="order-list"></ul>
+
+  <script>
+    async function loadCustomers() {
+      const res = await fetch('/api/customers');
+      const customers = await res.json();
+      const sel = document.getElementById('customer');
+      sel.innerHTML = '';
+      customers.forEach(c => {
+        const opt = document.createElement('option');
+        opt.value = c.customer_id;
+        opt.textContent = c.name;
+        sel.appendChild(opt);
+      });
+    }
+
+    async function loadDesserts() {
+      const res = await fetch('/api/desserts');
+      const desserts = await res.json();
+      const box = document.getElementById('items');
+      box.innerHTML = '';
+      desserts.forEach(d => {
+        const row = document.createElement('div');
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.min = '0';
+        input.value = '0';
+        input.dataset.id = d.dessert_id;
+        row.append(d.name + ' (₱' + d.price + ') ', input);
+        box.appendChild(row);
+      });
+    }
+
+    async function loadOrders() {
+      const res = await fetch('/api/orders');
+      const orders = await res.json();
+      const list = document.getElementById('order-list');
+      list.innerHTML = '';
+      orders.forEach(o => {
+        const li = document.createElement('li');
+        li.textContent = '#' + o.order_id + ' · ' + o.customer + ' · ' +
+          new Date(o.due_date).toLocaleString() + ' · ' + o.status + ' · ₱' + o.total;
+        list.appendChild(li);
+      });
+    }
+
+    document.getElementById('order-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const items = [...document.querySelectorAll('#items input')]
+        .filter(i => Number(i.value) > 0)
+        .map(i => ({ dessert_id: Number(i.dataset.id), quantity: Number(i.value) }));
+
+      const body = {
+        customer_id: Number(document.getElementById('customer').value),
+        due_date: document.getElementById('due').value,
+        fulfillment_type: document.getElementById('fulfillment').value,
+        discount_amount: Number(document.getElementById('discount').value) || 0,
+        discount_note: document.getElementById('discount-note').value.trim() || null,
+        items
+      };
+
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      document.getElementById('message').textContent = data.message || data.error;
+
+      if (res.ok) {
+        e.target.reset();
+        loadOrders();
+      }
+    });
+
+    loadCustomers();
+    loadDesserts();
+    loadOrders();
+  </script>
+</body>
+</html>

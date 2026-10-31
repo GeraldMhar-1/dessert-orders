@@ -1,7 +1,7 @@
 const express = require('express');
 const db = require('./db');
 const app = express();
-
+app.use(express.json());
 app.use(express.static('public'));
 
 app.get('/api/desserts', async (req, res) => {
@@ -11,6 +11,107 @@ app.get('/api/desserts', async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Database error' });
+  }
+});
+
+app.post('/api/desserts', async (req, res) => {
+  const { name, price } = req.body;
+
+  if (!name || isNaN(price) || price < 0) {
+    return res.status(400).json({ error: 'Name and a valid price are required' });
+  }
+
+  try {
+    await db.query(
+      'INSERT INTO dessert (name, price) VALUES (?, ?)',
+      [name, price]
+    );
+    res.status(201).json({ message: 'Dessert added' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Could not add dessert (is the name already taken?)' });
+  }
+});
+
+app.get('/api/customers', async (req, res) => {
+  try {
+    const [rows] = await db.query('SELECT * FROM customer ORDER BY name');
+    res.json(rows);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+app.get('/api/orders', async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      `SELECT o.order_id, c.name AS customer, o.due_date, o.status, o.total
+       FROM orders o
+       JOIN customer c ON o.customer_id = c.customer_id
+       ORDER BY o.due_date`
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+app.post('/api/orders', async (req, res) => {
+  const {
+    customer_id, due_date, fulfillment_type = 'pickup',
+    discount_amount = 0, discount_note = null, items
+  } = req.body;
+
+  if (!customer_id || !due_date || !Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ error: 'Customer, due date, and at least one dessert are required' });
+  }
+  if (items.some(i => !Number.isInteger(i.quantity) || i.quantity < 1)) {
+    return res.status(400).json({ error: 'Quantities must be whole numbers of 1 or more' });
+  }
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const ids = items.map(i => i.dessert_id);
+    const [desserts] = await conn.query(
+      'SELECT dessert_id, price FROM dessert WHERE dessert_id IN (?)', [ids]
+    );
+    const prices = {};
+    desserts.forEach(d => { prices[d.dessert_id] = Number(d.price); });
+
+    if (items.some(i => prices[i.dessert_id] === undefined)) {
+      throw new Error('Unknown dessert');
+    }
+
+    const subtotal = Math.round(
+      items.reduce((sum, i) => sum + prices[i.dessert_id] * i.quantity, 0) * 100
+    ) / 100;
+    const total = Math.round((subtotal - discount_amount) * 100) / 100;
+    if (total < 0) throw new Error('Discount is larger than the subtotal');
+
+    const [result] = await conn.query(
+      `INSERT INTO orders
+         (customer_id, user_id, due_date, fulfillment_type, subtotal, discount_amount, discount_note, total)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [customer_id, 1, due_date, fulfillment_type, subtotal, discount_amount, discount_note, total]
+    );
+
+    const rows = items.map(i => [result.insertId, i.dessert_id, i.quantity, prices[i.dessert_id]]);
+    await conn.query(
+      'INSERT INTO order_item (order_id, dessert_id, quantity, unit_price) VALUES ?', [rows]
+    );
+
+    await conn.commit();
+    res.status(201).json({ message: 'Order saved', order_id: result.insertId });
+  } catch (err) {
+    await conn.rollback();
+    console.error(err);
+    res.status(400).json({ error: err.message });
+  } finally {
+    conn.release();
   }
 });
 
