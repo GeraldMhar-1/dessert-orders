@@ -121,13 +121,63 @@ if (o.payments.length === 0) {
   const pl = document.createElement('ul');
   o.payments.forEach(p => {
     const li = document.createElement('li');
-    li.textContent = '₱' + p.amount + ' · ' + p.method + ' · ' +
-      new Date(p.paid_date).toLocaleDateString();
+    li.textContent = (Number(p.amount) < 0
+  ? 'Refund ₱' + Math.abs(Number(p.amount)).toFixed(2)
+  : '₱' + p.amount) + ' · ' + p.method + ' · ' +
+  new Date(p.paid_date).toLocaleDateString();
     pl.appendChild(li);
   });
   box.appendChild(pl);
 }
 add('p', 'Paid: ₱' + o.paid + ' · Balance: ₱' + o.balance);
+
+if (o.status === 'cancelled' && Number(o.refund_due) > 0) {
+  add('p', 'Order cancelled. Refund due: ₱' + o.refund_due);
+
+  const me = await (await fetch('/api/me')).json();
+  if (me.role === 'admin') {
+    const rform = document.createElement('form');
+
+    const ramt = document.createElement('input');
+    ramt.type = 'number';
+    ramt.step = '0.01';
+    ramt.min = '0.01';
+    ramt.max = o.refund_due;
+    ramt.value = o.refund_due;
+    ramt.required = true;
+
+    const rmethod = document.createElement('select');
+    ['cash', 'gcash', 'bank transfer', 'other'].forEach(m => {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = m;
+      rmethod.appendChild(opt);
+    });
+
+    const rbtn = document.createElement('button');
+    rbtn.type = 'submit';
+    rbtn.textContent = 'Record refund';
+
+    rform.append(ramt, ' ', rmethod, ' ', rbtn);
+    rform.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const r = await fetch('/api/orders/' + id + '/refunds', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: Number(ramt.value), method: rmethod.value })
+      });
+      const data = await r.json();
+      document.getElementById('message').textContent = data.message || data.error;
+      if (r.ok) {
+        showDetails(id);
+        loadOrders();
+      }
+    });
+    box.appendChild(rform);
+  } else {
+    add('p', 'Ask the admin to process the refund.');
+  }
+}
 
 if (Number(o.balance) > 0) {
   const form = document.createElement('form');
@@ -219,7 +269,9 @@ if (Number(o.balance) > 0) {
     const li = document.createElement('li');
     li.append('#' + o.order_id + ' · ' + o.customer + ' · ' +
     new Date(o.due_date).toLocaleString() + ' · ₱' + o.total + ' · ' +
-    (Number(o.balance) > 0 ? 'owes ₱' + o.balance : 'paid') + ' · ');
+    (o.status === 'cancelled'
+  ? (Number(o.refund_due) > 0 ? 'refund due ₱' + o.refund_due : 'cancelled')
+  : (Number(o.balance) > 0 ? 'owes ₱' + o.balance : 'paid')));
 
     const sel = document.createElement('select');
     ['pending', 'baking', 'ready', 'completed', 'cancelled'].forEach(s => {

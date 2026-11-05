@@ -175,11 +175,14 @@ app.post('/api/orders/:id/payments', async (req, res) => {
 
   try {
     const [orders] = await db.query(
-      'SELECT total FROM orders WHERE order_id = ?', [req.params.id]
-    );
-    if (orders.length === 0) {
-      return res.status(404).json({ error: 'Order not found' });
-    }
+  'SELECT total, status FROM orders WHERE order_id = ?', [req.params.id]
+);
+if (orders.length === 0) {
+  return res.status(404).json({ error: 'Order not found' });
+}
+if (orders[0].status === 'cancelled') {
+  return res.status(400).json({ error: 'This order is cancelled. No new payments.' });
+}
 
     const [paid] = await db.query(
       'SELECT COALESCE(SUM(amount), 0) AS paid FROM payment WHERE order_id = ?',
@@ -196,6 +199,49 @@ app.post('/api/orders/:id/payments', async (req, res) => {
     [req.params.id, amount, method, paid_date]
   );
     res.status(201).json({ message: 'Payment recorded' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+app.post('/api/orders/:id/refunds', requireAdmin, async (req, res) => {
+  const { method = 'cash' } = req.body;
+  const amount = Math.round(Number(req.body.amount) * 100) / 100;
+
+  if (!(amount > 0)) {
+    return res.status(400).json({ error: 'Amount must be more than 0' });
+  }
+  if (!METHODS.includes(method)) {
+    return res.status(400).json({ error: 'Invalid payment method' });
+  }
+
+  try {
+    const [orders] = await db.query(
+      'SELECT status FROM orders WHERE order_id = ?', [req.params.id]
+    );
+    if (orders.length === 0) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+    if (orders[0].status !== 'cancelled') {
+      return res.status(400).json({ error: 'Refunds are only for cancelled orders' });
+    }
+
+    const [paid] = await db.query(
+      'SELECT COALESCE(SUM(amount), 0) AS net FROM payment WHERE order_id = ?',
+      [req.params.id]
+    );
+    const net = Math.round(Number(paid[0].net) * 100) / 100;
+
+    if (amount > net) {
+      return res.status(400).json({ error: 'Refund is more than what was paid (₱' + net + ')' });
+    }
+
+    await db.query(
+      'INSERT INTO payment (order_id, amount, payment_method, paid_date) VALUES (?, ?, ?, CURDATE())',
+      [req.params.id, -amount, method]
+    );
+    res.status(201).json({ message: 'Refund recorded' });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Database error' });
@@ -253,9 +299,11 @@ app.get('/api/orders/:id', async (req, res) => {
   [req.params.id]
 );
     const paid = Math.round(payments.reduce((s, p) => s + Number(p.amount), 0) * 100) / 100;
-    const balance = Math.round((Number(orders[0].total) - paid) * 100) / 100;
+    const cancelled = orders[0].status === 'cancelled';
+    const balance = cancelled ? 0 : Math.round((Number(orders[0].total) - paid) * 100) / 100;
+    const refund_due = cancelled ? Math.max(paid, 0) : 0;
 
-    res.json({ ...orders[0], items, payments, paid, balance });
+    res.json({ ...orders[0], items, payments, paid, balance, refund_due });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Database error' });
@@ -304,14 +352,20 @@ app.get('/api/customers', async (req, res) => {
 app.get('/api/orders', async (req, res) => {
   try {
     const [rows] = await db.query(
-    `SELECT o.order_id, c.name AS customer, o.due_date, o.status, o.total,
-            o.total - COALESCE(
-              (SELECT SUM(p.amount) FROM payment p WHERE p.order_id = o.order_id), 0
-            ) AS balance
-    FROM orders o
-    JOIN customer c ON o.customer_id = c.customer_id
-    ORDER BY o.due_date`
-  );
+  `SELECT o.order_id, c.name AS customer, o.due_date, o.status, o.total,
+     CASE WHEN o.status = 'cancelled' THEN 0
+          ELSE o.total - COALESCE(
+            (SELECT SUM(p.amount) FROM payment p WHERE p.order_id = o.order_id), 0)
+     END AS balance,
+     CASE WHEN o.status = 'cancelled'
+          THEN GREATEST(COALESCE(
+            (SELECT SUM(p.amount) FROM payment p WHERE p.order_id = o.order_id), 0), 0)
+          ELSE 0
+     END AS refund_due
+   FROM orders o
+   JOIN customer c ON o.customer_id = c.customer_id
+   ORDER BY o.due_date`
+);
     res.json(rows);
   } catch (err) {
     console.error(err);
