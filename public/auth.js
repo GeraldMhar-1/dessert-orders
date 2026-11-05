@@ -10,6 +10,10 @@
   if (bar) {
     bar.textContent = 'Logged in as ' + user.username + ' (' + user.role + ') ';
     const btn = document.createElement('button');
+    const link = document.createElement('a');
+    link.href = '/account.html';
+    link.textContent = 'Change password';
+    bar.append(link, ' ');
     btn.textContent = 'Log out';
     btn.addEventListener('click', async () => {
       await fetch('/api/logout', { method: 'POST' });

@@ -56,6 +56,21 @@
       loadStaff();
     });
     li.appendChild(btn);
+    const reset = document.createElement('button');
+reset.type = 'button';
+reset.textContent = 'Reset password';
+reset.addEventListener('click', async () => {
+  const pw = prompt('New temporary password for ' + u.username + ' (8+ characters):');
+  if (!pw) return;
+  const r = await fetch('/api/staff/' + u.user_id + '/password', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: pw })
+  });
+  const data = await r.json();
+  document.getElementById('message').textContent = data.message || data.error;
+});
+li.append(' ', reset);
   }
 
   list.appendChild(li);

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>My account</title>
+</head>
+<body>
+  <div id="auth-bar"></div>
+  <script src="/auth.js"></script>
+
+  <p><a href="/">← Menu</a></p>
+  <h1>Change password</h1>
+
+  <form id="pw-form">
+    <input id="current" type="password" placeholder="Current password" required>
+    <input id="new" type="password" placeholder="New password (8+ characters)" minlength="8" required>
+    <input id="confirm" type="password" placeholder="Confirm new password" required>
+    <button type="submit">Change password</button>
+  </form>
+  <p id="message"></p>
+
+  <script>
+    document.getElementById('pw-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById('message');
+      const newPw = document.getElementById('new').value;
+
+      if (newPw !== document.getElementById('confirm').value) {
+        msg.textContent = 'New passwords do not match';
+        return;
+      }
+
+      const res = await fetch('/api/me/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          current_password: document.getElementById('current').value,
+          new_password: newPw
+        })
+      });
+      const data = await res.json();
+      msg.textContent = data.message || data.error;
+      if (res.ok) e.target.reset();
+    });
+  </script>
+</body>
+</html>

@@ -3,9 +3,22 @@ const session = require('express-session');
 const bcrypt = require('bcryptjs');
 const express = require('express');
 const db = require('./db');
+const MySQLStore = require('express-mysql-session')(session);
+const sessionStore = new MySQLStore({
+  clearExpiredSessions: true,
+  checkExpirationInterval: 15 * 60 * 1000,
+  expiration: 8 * 60 * 60 * 1000
+}, db);
+async function endSessionsFor(userId) {
+  await db.query(
+    'DELETE FROM sessions WHERE data LIKE ?',
+    ['%"user_id":' + Number(userId) + ',%']
+  );
+}
 const app = express();
 app.use(express.json());
 app.use(session({
+  store: sessionStore,
   secret: process.env.SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
@@ -395,6 +408,69 @@ if (isDelivery && !address) {
     res.status(400).json({ error: err.message });
   } finally {
     conn.release();
+  }
+});
+
+// Everyone: change your own password
+app.post('/api/me/password', async (req, res) => {
+  const { current_password, new_password } = req.body;
+
+  if (!current_password || !new_password) {
+    return res.status(400).json({ error: 'Both passwords are required' });
+  }
+  if (new_password.length < 8) {
+    return res.status(400).json({ error: 'New password must be at least 8 characters' });
+  }
+  if (new_password === current_password) {
+    return res.status(400).json({ error: 'New password must be different' });
+  }
+
+  try {
+    const [rows] = await db.query(
+      'SELECT password_hash FROM user_account WHERE user_id = ?',
+      [req.session.user.user_id]
+    );
+
+    let ok = false;
+    try { ok = rows[0] && await bcrypt.compare(current_password, rows[0].password_hash); } catch { ok = false; }
+    if (!ok) {
+      return res.status(400).json({ error: 'Current password is wrong' });
+    }
+
+    const hash = await bcrypt.hash(new_password, 12);
+    await db.query(
+      'UPDATE user_account SET password_hash = ? WHERE user_id = ?',
+      [hash, req.session.user.user_id]
+    );
+    res.json({ message: 'Password changed' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+// Admin: set a new temporary password for a staff member
+app.patch('/api/staff/:id/password', requireAdmin, async (req, res) => {
+  const password = req.body.password || '';
+
+  if (password.length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters' });
+  }
+
+  try {
+    const hash = await bcrypt.hash(password, 12);
+    const [result] = await db.query(
+      "UPDATE user_account SET password_hash = ? WHERE user_id = ? AND role = 'staff'",
+      [hash, req.params.id]
+    );
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: 'Staff account not found' });
+    }
+    await endSessionsFor(req.params.id);
+    res.json({ message: 'Password reset. Share it with them and ask them to change it.' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
   }
 });
 
