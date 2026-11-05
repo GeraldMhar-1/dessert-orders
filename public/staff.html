@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Staff</title>
+</head>
+<body>
+  <div id="auth-bar"></div>
+  <script src="/auth.js"></script>
+
+  <p><a href="/">← Menu</a></p>
+  <h1>Staff accounts</h1>
+
+  <div id="admin-area">
+    <h2>Add staff</h2>
+    <form id="staff-form">
+      <input id="s-username" placeholder="Username" required>
+      <input id="s-password" type="password" placeholder="Password (8+ characters)" minlength="8" required>
+      <button type="submit">Create account</button>
+    </form>
+    <p id="message"></p>
+
+    <h2>Accounts</h2>
+    <ul id="staff-list"></ul>
+  </div>
+
+  <p id="denied" hidden>This page is for admins only.</p>
+
+  <script>
+    async function loadStaff() {
+      const res = await fetch('/api/staff');
+      if (res.status === 403) {
+        document.getElementById('admin-area').hidden = true;
+        document.getElementById('denied').hidden = false;
+        return;
+      }
+      const users = await res.json();
+      const list = document.getElementById('staff-list');
+      list.innerHTML = '';
+      users.forEach(u => {
+  const li = document.createElement('li');
+  li.textContent = u.username + ' (' + u.role + ')' +
+    (u.is_active ? '' : ' - disabled') + ' ';
+
+  if (u.role === 'staff') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = u.is_active ? 'Disable' : 'Enable';
+    btn.addEventListener('click', async () => {
+      const r = await fetch('/api/staff/' + u.user_id + '/active', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_active: !u.is_active })
+      });
+      const data = await r.json();
+      document.getElementById('message').textContent = data.message || data.error;
+      loadStaff();
+    });
+    li.appendChild(btn);
+  }
+
+  list.appendChild(li);
+});
+    }
+
+    document.getElementById('staff-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const res = await fetch('/api/staff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: document.getElementById('s-username').value,
+          password: document.getElementById('s-password').value
+        })
+      });
+      const data = await res.json();
+      document.getElementById('message').textContent = data.message || data.error;
+      if (res.ok) {
+        e.target.reset();
+        loadStaff();
+      }
+    });
+
+    loadStaff();
+  </script>
+</body>
+</html>

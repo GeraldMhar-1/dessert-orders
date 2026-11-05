@@ -19,6 +19,69 @@ function requireAdmin(req, res, next) {
   next();
 }
 
+app.get('/api/staff', requireAdmin, async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      'SELECT user_id, username, role, is_active FROM user_account ORDER BY role, username'
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+app.post('/api/staff', requireAdmin, async (req, res) => {
+  const username = (req.body.username || '').trim();
+  const password = req.body.password || '';
+
+  if (!/^[A-Za-z0-9_.-]{3,50}$/.test(username)) {
+    return res.status(400).json({
+      error: 'Username must be 3-50 characters: letters, numbers, . _ -'
+    });
+  }
+  if (password.length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters' });
+  }
+
+  try {
+    const hash = await bcrypt.hash(password, 12);
+    await db.query(
+      'INSERT INTO user_account (username, password_hash, role) VALUES (?, ?, ?)',
+      [username, hash, 'staff']
+    );
+    res.status(201).json({ message: 'Staff account created' });
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'That username is already taken' });
+    }
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+app.patch('/api/staff/:id/active', requireAdmin, async (req, res) => {
+  const { is_active } = req.body;
+
+  if (typeof is_active !== 'boolean') {
+    return res.status(400).json({ error: 'is_active must be true or false' });
+  }
+
+  try {
+    const [result] = await db.query(
+      "UPDATE user_account SET is_active = ? WHERE user_id = ? AND role = 'staff'",
+      [is_active ? 1 : 0, req.params.id]
+    );
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: 'Staff account not found' });
+    }
+    res.json({ message: is_active ? 'Account enabled' : 'Account disabled' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
 app.post('/api/login', async (req, res) => {
   const { username, password } = req.body;
   if (!username || !password) {
@@ -27,7 +90,7 @@ app.post('/api/login', async (req, res) => {
 
   try {
     const [rows] = await db.query(
-      'SELECT user_id, username, password_hash, role FROM user_account WHERE username = ?',
+      'SELECT user_id, username, password_hash, role, is_active FROM user_account WHERE username = ?',
       [username]
     );
     const user = rows[0];
@@ -35,9 +98,9 @@ app.post('/api/login', async (req, res) => {
     let ok = false;
     try { ok = user && await bcrypt.compare(password, user.password_hash); } catch { ok = false; }
 
-    if (!ok) {
-      return res.status(401).json({ error: 'Wrong username or password' });
-    }
+    if (!ok || !user.is_active) {
+  return res.status(401).json({ error: 'Wrong username or password' });
+}
 
     req.session.regenerate((err) => {
       if (err) return res.status(500).json({ error: 'Login failed' });
@@ -58,11 +121,27 @@ app.post('/api/logout', (req, res) => {
 });
 
 // Everything below this line needs a logged-in user
-app.use('/api', (req, res, next) => {
+app.use('/api', async (req, res, next) => {
   if (!req.session.user) {
     return res.status(401).json({ error: 'Please log in' });
   }
-  next();
+
+  try {
+    const [rows] = await db.query(
+      'SELECT role, is_active FROM user_account WHERE user_id = ?',
+      [req.session.user.user_id]
+    );
+    if (rows.length === 0 || !rows[0].is_active) {
+      return req.session.destroy(() => {
+        res.status(401).json({ error: 'Please log in' });
+      });
+    }
+    req.session.user.role = rows[0].role;
+    next();
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
 });
 
 app.get('/api/me', (req, res) => res.json(req.session.user));
