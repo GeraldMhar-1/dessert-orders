@@ -2,6 +2,8 @@
 <html>
 <head>
   <title>Orders</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/style.css">
 </head>
 <body>
     <div id="auth-bar"></div>
@@ -40,7 +42,15 @@
 
     <div id="details"></div>
 
-    <h2>All orders</h2>
+    <h2>Orders</h2>
+    <select id="filter">
+      <option value="open">Open orders</option>
+      <option value="today">Due today</option>
+      <option value="overdue">Overdue</option>
+      <option value="unpaid">Unpaid</option>
+      <option value="refund">Refund due</option>
+      <option value="all">Everything</option>
+    </select>
     <ul id="order-list"></ul>
 
   <script>
@@ -260,10 +270,16 @@ if (Number(o.balance) > 0) {
     }
 
    async function loadOrders() {
-  const res = await fetch('/api/orders');
+  const res = await fetch('/api/orders?filter=' + document.getElementById('filter').value);
   const orders = await res.json();
   const list = document.getElementById('order-list');
   list.innerHTML = '';
+  if (orders.length === 0) {
+  const li = document.createElement('li');
+  li.textContent = 'No orders here.';
+  list.appendChild(li);
+  return;
+}
 
   orders.forEach(o => {
     const li = document.createElement('li');
@@ -335,6 +351,7 @@ if (Number(o.balance) > 0) {
     loadCustomers();
     loadDesserts();
     loadOrders();
+    document.getElementById('filter').addEventListener('change', loadOrders);
   </script>
 </body>
 </html>

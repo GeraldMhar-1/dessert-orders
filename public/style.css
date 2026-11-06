@@ -1,0 +1,87 @@
+:root {
+  --ink: #000;
+  --paper: #fff;
+  --line: #000;
+}
+
+[hidden] { display: none !important; }
+
+* { box-sizing: border-box; }
+
+body {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 1rem;
+  font-family: system-ui, sans-serif;
+  line-height: 1.4;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+h1, h2, h3 { margin: 1.25rem 0 .5rem; }
+
+a { color: var(--ink); }
+
+/* top bar */
+#auth-bar {
+  padding-bottom: .5rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--line);
+  font-size: .9rem;
+}
+
+/* forms */
+form, #delivery-fields {
+  display: grid;
+  gap: .5rem;
+  margin-bottom: 1rem;
+}
+
+label { display: grid; gap: .25rem; }
+
+input, select, button {
+  font: inherit;          /* 16px+ stops phones from zooming on focus */
+  padding: .5rem;
+  min-height: 2.75rem;    /* easy to tap */
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+button { cursor: pointer; }
+button:hover { background: var(--ink); color: var(--paper); }
+
+/* lists (menu, orders, staff, payments) */
+ul { list-style: none; padding: 0; margin: 0 0 1rem; }
+
+li {
+  padding: .6rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+li select, li button {
+  min-height: 2.25rem;
+  margin: .25rem .25rem 0 0;
+}
+
+/* order form: dessert rows */
+#items > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .5rem;
+}
+#items input { width: 5rem; }
+
+/* order details box */
+#details {
+  padding: 1rem;
+  margin-bottom: 1rem;
+  border: 1px solid var(--line);
+}
+#details:empty { display: none; }
+#details h2 { margin-top: 0; }
+
+/* feedback messages */
+#message, #customer-message { min-height: 1.4em; font-style: italic; }

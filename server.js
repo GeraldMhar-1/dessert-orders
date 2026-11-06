@@ -349,23 +349,37 @@ app.get('/api/customers', async (req, res) => {
   }
 });
 
+const FILTERS = {
+  open:    "status IN ('pending','baking','ready')",
+  today:   "DATE(due_date) = CURDATE() AND status <> 'cancelled'",
+  overdue: "due_date < NOW() AND status IN ('pending','baking','ready')",
+  unpaid:  "status <> 'cancelled' AND balance > 0",
+  refund:  "refund_due > 0",
+  all:     "1 = 1"
+};
+
 app.get('/api/orders', async (req, res) => {
+  const where = FILTERS[req.query.filter] || FILTERS.all;
+
   try {
     const [rows] = await db.query(
-  `SELECT o.order_id, c.name AS customer, o.due_date, o.status, o.total,
-     CASE WHEN o.status = 'cancelled' THEN 0
-          ELSE o.total - COALESCE(
-            (SELECT SUM(p.amount) FROM payment p WHERE p.order_id = o.order_id), 0)
-     END AS balance,
-     CASE WHEN o.status = 'cancelled'
-          THEN GREATEST(COALESCE(
-            (SELECT SUM(p.amount) FROM payment p WHERE p.order_id = o.order_id), 0), 0)
-          ELSE 0
-     END AS refund_due
-   FROM orders o
-   JOIN customer c ON o.customer_id = c.customer_id
-   ORDER BY o.due_date`
-);
+      `SELECT * FROM (
+         SELECT o.order_id, c.name AS customer, o.due_date, o.status, o.total,
+           CASE WHEN o.status = 'cancelled' THEN 0
+                ELSE o.total - COALESCE(
+                  (SELECT SUM(p.amount) FROM payment p WHERE p.order_id = o.order_id), 0)
+           END AS balance,
+           CASE WHEN o.status = 'cancelled'
+                THEN GREATEST(COALESCE(
+                  (SELECT SUM(p.amount) FROM payment p WHERE p.order_id = o.order_id), 0), 0)
+                ELSE 0
+           END AS refund_due
+         FROM orders o
+         JOIN customer c ON o.customer_id = c.customer_id
+       ) AS t
+       WHERE ${where}
+       ORDER BY due_date`
+    );
     res.json(rows);
   } catch (err) {
     console.error(err);
