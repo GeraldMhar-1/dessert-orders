@@ -263,32 +263,249 @@ app.get('/api/orders/:id', async (req, res) => {
   }
 });
 
-app.get('/api/desserts', async (req, res) => {
+// The full menu, nested: categories > desserts > sizes.
+// Customers only see what's available; staff and admin see everything.
+app.get('/api/menu', async (req, res) => {
+  const isStaff = ['admin', 'staff'].includes(req.session.user.role);
+
   try {
-    const [rows] = await db.query('SELECT * FROM dessert');
-    res.json(rows);
+    const [rows] = await db.query(
+      `SELECT c.category_id, c.name AS category, c.is_active AS category_active,
+              d.dessert_id, d.name, d.description, d.lead_time_days, d.is_available,
+              s.size_id, s.label, s.price, s.is_available AS size_available
+       FROM category c
+       LEFT JOIN dessert d ON d.category_id = c.category_id
+       LEFT JOIN dessert_size s ON s.dessert_id = d.dessert_id
+       ORDER BY c.name, d.name, s.price`
+    );
+
+    const cats = [];
+    const catById = {};
+    const dessertById = {};
+
+    for (const r of rows) {
+      if (!isStaff && !r.category_active) continue;
+
+      let cat = catById[r.category_id];
+      if (!cat) {
+        cat = { category_id: r.category_id, name: r.category,
+                is_active: !!r.category_active, desserts: [] };
+        catById[r.category_id] = cat;
+        cats.push(cat);
+      }
+      if (r.dessert_id === null) continue;
+      if (!isStaff && !r.is_available) continue;
+
+      let d = dessertById[r.dessert_id];
+      if (!d) {
+        d = { dessert_id: r.dessert_id, name: r.name, description: r.description,
+              lead_time_days: r.lead_time_days, is_available: !!r.is_available, sizes: [] };
+        dessertById[r.dessert_id] = d;
+        cat.desserts.push(d);
+      }
+      if (r.size_id === null) continue;
+      if (!isStaff && !r.size_available) continue;
+      d.sizes.push({ size_id: r.size_id, label: r.label, price: r.price,
+                     is_available: !!r.size_available });
+    }
+
+    if (isStaff) return res.json(cats);
+
+    // Customers: drop desserts with no sizes left, then empty categories
+    const visible = cats
+      .map(c => ({ ...c, desserts: c.desserts.filter(d => d.sizes.length > 0) }))
+      .filter(c => c.desserts.length > 0);
+    res.json(visible);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Database error' });
   }
 });
 
-app.post('/api/desserts', requireAdmin, async (req, res) => {
-  const { name, price } = req.body;
+app.post('/api/categories', requireAdmin, async (req, res) => {
+  const name = (req.body.name || '').trim();
+  if (!name || name.length > 50) {
+    return res.status(400).json({ error: 'Category name is required (50 characters max)' });
+  }
+  try {
+    await db.query('INSERT INTO category (name) VALUES (?)', [name]);
+    res.status(201).json({ message: 'Category added' });
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'That category already exists' });
+    }
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
 
-  if (!name || isNaN(price) || price < 0) {
-    return res.status(400).json({ error: 'Name and a valid price are required' });
+app.patch('/api/categories/:id/active', requireAdmin, async (req, res) => {
+  if (typeof req.body.is_active !== 'boolean') {
+    return res.status(400).json({ error: 'is_active must be true or false' });
+  }
+  try {
+    const [r] = await db.query(
+      'UPDATE category SET is_active = ? WHERE category_id = ?',
+      [req.body.is_active ? 1 : 0, req.params.id]
+    );
+    if (r.affectedRows === 0) return res.status(404).json({ error: 'Category not found' });
+    res.json({ message: req.body.is_active ? 'Category shown' : 'Category hidden' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+// A dessert is saved together with its first size(s), or not at all
+app.post('/api/desserts', requireAdmin, async (req, res) => {
+  const name = (req.body.name || '').trim();
+  const description = (req.body.description || '').trim() || null;
+  const { category_id, lead_time_days = 0, sizes } = req.body;
+
+  if (!name || name.length > 100) {
+    return res.status(400).json({ error: 'Dessert name is required (100 characters max)' });
+  }
+  if (!Number.isInteger(category_id)) {
+    return res.status(400).json({ error: 'Pick a category' });
+  }
+  if (!Number.isInteger(lead_time_days) || lead_time_days < 0 || lead_time_days > 365) {
+    return res.status(400).json({ error: 'Lead time must be a whole number of days (0 to 365)' });
+  }
+  if (!Array.isArray(sizes) || sizes.length === 0) {
+    return res.status(400).json({ error: 'A dessert needs at least one size' });
+  }
+
+  const labels = new Set();
+  for (const s of sizes) {
+    const label = (s.label || '').trim();
+    if (!label || label.length > 30 || labels.has(label.toLowerCase())) {
+      return res.status(400).json({ error: 'Each size needs a unique name (30 characters max)' });
+    }
+    labels.add(label.toLowerCase());
+    if (typeof s.price !== 'number' || !(s.price >= 0)) {
+      return res.status(400).json({ error: 'Each size needs a price of 0 or more' });
+    }
+    if (typeof s.recipe_multiplier !== 'number' || !(s.recipe_multiplier > 0)) {
+      return res.status(400).json({ error: 'Recipe multiplier must be more than 0' });
+    }
+  }
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [d] = await conn.query(
+      'INSERT INTO dessert (category_id, name, description, lead_time_days) VALUES (?, ?, ?, ?)',
+      [category_id, name, description, lead_time_days]
+    );
+
+    const rows = sizes.map(s => [
+      d.insertId, s.label.trim(), Math.round(s.price * 100) / 100, s.recipe_multiplier
+    ]);
+    await conn.query(
+      'INSERT INTO dessert_size (dessert_id, label, price, recipe_multiplier) VALUES ?',
+      [rows]
+    );
+
+    await conn.commit();
+    res.status(201).json({ message: 'Dessert added', dessert_id: d.insertId });
+  } catch (err) {
+    await conn.rollback();
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'A dessert with that name already exists' });
+    }
+    if (err.code === 'ER_NO_REFERENCED_ROW_2') {
+      return res.status(400).json({ error: 'That category does not exist' });
+    }
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  } finally {
+    conn.release();
+  }
+});
+
+app.patch('/api/desserts/:id/available', requireAdmin, async (req, res) => {
+  if (typeof req.body.is_available !== 'boolean') {
+    return res.status(400).json({ error: 'is_available must be true or false' });
+  }
+  try {
+    const [r] = await db.query(
+      'UPDATE dessert SET is_available = ? WHERE dessert_id = ?',
+      [req.body.is_available ? 1 : 0, req.params.id]
+    );
+    if (r.affectedRows === 0) return res.status(404).json({ error: 'Dessert not found' });
+    res.json({ message: req.body.is_available ? 'Dessert available' : 'Dessert hidden from customers' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+app.post('/api/desserts/:id/sizes', requireAdmin, async (req, res) => {
+  const label = (req.body.label || '').trim();
+  const { price, recipe_multiplier } = req.body;
+
+  if (!label || label.length > 30) {
+    return res.status(400).json({ error: 'Size name is required (30 characters max)' });
+  }
+  if (typeof price !== 'number' || !(price >= 0)) {
+    return res.status(400).json({ error: 'Price must be 0 or more' });
+  }
+  if (typeof recipe_multiplier !== 'number' || !(recipe_multiplier > 0)) {
+    return res.status(400).json({ error: 'Recipe multiplier must be more than 0' });
   }
 
   try {
     await db.query(
-      'INSERT INTO dessert (name, price) VALUES (?, ?)',
-      [name, price]
+      'INSERT INTO dessert_size (dessert_id, label, price, recipe_multiplier) VALUES (?, ?, ?, ?)',
+      [req.params.id, label, Math.round(price * 100) / 100, recipe_multiplier]
     );
-    res.status(201).json({ message: 'Dessert added' });
+    res.status(201).json({ message: 'Size added' });
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'That dessert already has a size with that name' });
+    }
+    if (err.code === 'ER_NO_REFERENCED_ROW_2') {
+      return res.status(404).json({ error: 'Dessert not found' });
+    }
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+// Change a size's price and/or availability
+app.patch('/api/sizes/:id', requireAdmin, async (req, res) => {
+  const sets = [];
+  const vals = [];
+
+  if (req.body.price !== undefined) {
+    if (typeof req.body.price !== 'number' || !(req.body.price >= 0)) {
+      return res.status(400).json({ error: 'Price must be 0 or more' });
+    }
+    sets.push('price = ?');
+    vals.push(Math.round(req.body.price * 100) / 100);
+  }
+  if (req.body.is_available !== undefined) {
+    if (typeof req.body.is_available !== 'boolean') {
+      return res.status(400).json({ error: 'is_available must be true or false' });
+    }
+    sets.push('is_available = ?');
+    vals.push(req.body.is_available ? 1 : 0);
+  }
+  if (sets.length === 0) {
+    return res.status(400).json({ error: 'Nothing to change' });
+  }
+
+  try {
+    const [r] = await db.query(
+      'UPDATE dessert_size SET ' + sets.join(', ') + ' WHERE size_id = ?',
+      [...vals, req.params.id]
+    );
+    if (r.affectedRows === 0) return res.status(404).json({ error: 'Size not found' });
+    res.json({ message: 'Size updated' });
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: 'Could not add dessert (is the name already taken?)' });
+    res.status(500).json({ error: 'Database error' });
   }
 });
 
