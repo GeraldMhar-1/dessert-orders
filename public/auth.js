@@ -34,4 +34,8 @@
   if (user.role === 'customer') {
   document.querySelectorAll('.staff-only').forEach(el => { el.hidden = true; });
   }
+
+  if (user.role !== 'customer') {
+  document.querySelectorAll('.customer-only').forEach(el => { el.hidden = true; });
+}
 })();
