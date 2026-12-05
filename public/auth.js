@@ -30,4 +30,8 @@
   if (user.role !== 'admin') {
     document.querySelectorAll('.admin-only').forEach(el => { el.hidden = true; });
   }
+
+  if (user.role === 'customer') {
+  document.querySelectorAll('.staff-only').forEach(el => { el.hidden = true; });
+  }
 })();

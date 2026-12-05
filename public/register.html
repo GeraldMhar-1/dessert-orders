@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create account</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <h1>Create account</h1>
+  <form id="register-form">
+    <input id="username" placeholder="Username" required>
+    <input id="password" type="password" placeholder="Password (8+ characters)" minlength="8" required>
+    <input id="last" placeholder="Last name" required>
+    <input id="first" placeholder="First name" required>
+    <input id="mi" placeholder="Middle initial (optional)" maxlength="1">
+    <input id="phone" type="tel" placeholder="Phone" required>
+    <input id="address" placeholder="Address (optional)">
+    <button type="submit">Create account</button>
+  </form>
+  <p id="message"></p>
+  <p><a href="/login.html">Already have an account? Log in</a></p>
+
+  <script>
+    document.getElementById('register-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const res = await fetch('/api/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: document.getElementById('username').value,
+          password: document.getElementById('password').value,
+          last_name: document.getElementById('last').value,
+          first_name: document.getElementById('first').value,
+          middle_initial: document.getElementById('mi').value,
+          phone: document.getElementById('phone').value,
+          address: document.getElementById('address').value
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.username) {
+        location.href = '/';
+      } else {
+        document.getElementById('message').textContent = data.message || data.error;
+      }
+    });
+  </script>
+</body>
+</html>

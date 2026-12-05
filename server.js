@@ -75,6 +75,77 @@ app.post('/api/logout', (req, res) => {
   });
 });
 
+// The only routes a customer account may use. Anything else is refused.
+const CUSTOMER_PATHS = ['/me', '/me/password', '/menu'];
+
+app.post('/api/register', async (req, res) => {
+  const username = (req.body.username || '').trim();
+  const password = req.body.password || '';
+  const first = (req.body.first_name || '').trim();
+  const last = (req.body.last_name || '').trim();
+  const mi = (req.body.middle_initial || '').trim().toUpperCase();
+  const phone = (req.body.phone || '').trim();
+  const address = (req.body.address || '').trim() || null;
+
+  if (!/^[A-Za-z0-9_.-]{3,50}$/.test(username)) {
+    return res.status(400).json({
+      error: 'Username must be 3-50 characters: letters, numbers, . _ -'
+    });
+  }
+  if (password.length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters' });
+  }
+  if (!first || !last || first.length > 50 || last.length > 50) {
+    return res.status(400).json({ error: 'First and last name are required (50 characters max each)' });
+  }
+  if (mi && !/^[A-Z]$/.test(mi)) {
+    return res.status(400).json({ error: 'Middle initial must be a single letter' });
+  }
+  if (!/^[0-9+\-() ]{7,20}$/.test(phone)) {
+    return res.status(400).json({ error: 'Enter a valid phone number' });
+  }
+  if (address && address.length > 255) {
+    return res.status(400).json({ error: 'Address is too long (255 characters max)' });
+  }
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const hash = await bcrypt.hash(password, 12);
+
+    const [u] = await conn.query(
+      "INSERT INTO user_account (username, password_hash, role) VALUES (?, ?, 'customer')",
+      [username, hash]
+    );
+    await conn.query(
+      `INSERT INTO customer (user_id, last_name, first_name, middle_initial, phone, address)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [u.insertId, last, first, mi || null, phone, address]
+    );
+    await conn.commit();
+
+    // Log them in right away
+    req.session.regenerate((err) => {
+      if (err) {
+        return res.status(201).json({ message: 'Account created. Please log in.' });
+      }
+      req.session.user = {
+        user_id: u.insertId, username, role: 'customer', must_change_password: false
+      };
+      res.status(201).json(req.session.user);
+    });
+  } catch (err) {
+    await conn.rollback();
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'That username is already taken' });
+    }
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  } finally {
+    conn.release();
+  }
+});
+
 // Everything below this line needs a logged-in user
 app.use('/api', async (req, res, next) => {
   if (!req.session.user) {
@@ -91,7 +162,11 @@ app.use('/api', async (req, res, next) => {
         res.status(401).json({ error: 'Please log in' });
       });
     }
-
+    if (rows[0].role === 'customer' &&
+    !CUSTOMER_PATHS.includes(req.path) &&
+    !req.path.startsWith('/my/')) {
+    return res.status(403).json({ error: 'Not allowed' });
+}
     req.session.user.role = rows[0].role;
     req.session.user.must_change_password = !!rows[0].must_change_password;
 
@@ -494,7 +569,7 @@ app.patch('/api/sizes/:id', requireAdmin, async (req, res) => {
   }
   if (sets.length === 0) {
     return res.status(400).json({ error: 'Nothing to change' });
-  }
+  } 
 
   try {
     const [r] = await db.query(
