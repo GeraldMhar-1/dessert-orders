@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <title>Staff</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Staff</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -10,24 +10,35 @@
   <script src="/auth.js"></script>
 
   <p><a href="/">← Menu</a></p>
-  <h1>Staff accounts</h1>
+  <h1>Staff</h1>
 
   <div id="admin-area">
-    <h2>Add staff</h2>
+    <h2>Add employee</h2>
     <form id="staff-form">
-      <input id="s-username" placeholder="Username" required>
-      <input id="s-password" type="password" placeholder="Password (8+ characters)" minlength="8" required>
-      <button type="submit">Create account</button>
+      <input id="first" placeholder="First name" required>
+      <input id="last" placeholder="Last name" required>
+      <input id="mi" placeholder="Middle initial (optional)" maxlength="1">
+      <input id="phone" placeholder="Phone" required>
+      <input id="title" placeholder="Job title (default: Staff)">
+
+      <h3>Login (optional)</h3>
+      <p>Leave blank for employees who won't use the app, like a baker.</p>
+      <input id="username" placeholder="Username">
+      <input id="password" type="password" placeholder="Temporary password (8+ characters)" minlength="8">
+
+      <button type="submit">Add employee</button>
     </form>
     <p id="message"></p>
 
-    <h2>Accounts</h2>
+    <h2>Employees</h2>
     <ul id="staff-list"></ul>
   </div>
 
   <p id="denied" hidden>This page is for admins only.</p>
 
   <script>
+    const msg = document.getElementById('message');
+
     async function loadStaff() {
       const res = await fetch('/api/staff');
       if (res.status === 403) {
@@ -35,48 +46,55 @@
         document.getElementById('denied').hidden = false;
         return;
       }
-      const users = await res.json();
+      const people = await res.json();
       const list = document.getElementById('staff-list');
       list.innerHTML = '';
-      users.forEach(u => {
-  const li = document.createElement('li');
-  li.textContent = u.username + ' (' + u.role + ')' +
-    (u.is_active ? '' : ' - disabled') + ' ';
 
-  if (u.role === 'staff') {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.textContent = u.is_active ? 'Disable' : 'Enable';
-    btn.addEventListener('click', async () => {
-      const r = await fetch('/api/staff/' + u.user_id + '/active', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ is_active: !u.is_active })
+      people.forEach(p => {
+        const li = document.createElement('li');
+        const name = p.first_name + ' ' +
+          (p.middle_initial ? p.middle_initial + '. ' : '') + p.last_name;
+        li.textContent = name + ' · ' + p.job_title + ' · ' + p.phone + ' · ' +
+          (p.username ? '@' + p.username + ' (' + p.role + ')' : 'no login') +
+          (p.is_active ? '' : ' · inactive') + ' ';
+
+        if (p.role !== 'admin') {
+          const toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.textContent = p.is_active ? 'Disable' : 'Enable';
+          toggle.addEventListener('click', async () => {
+            const r = await fetch('/api/staff/' + p.employee_id + '/active', {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ is_active: !p.is_active })
+            });
+            const data = await r.json();
+            msg.textContent = data.message || data.error;
+            loadStaff();
+          });
+          li.appendChild(toggle);
+
+          if (p.username) {
+            const reset = document.createElement('button');
+            reset.type = 'button';
+            reset.textContent = 'Reset password';
+            reset.addEventListener('click', async () => {
+              const pw = prompt('Temporary password for ' + p.first_name + ' (8+ characters):');
+              if (!pw) return;
+              const r = await fetch('/api/staff/' + p.employee_id + '/password', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ password: pw })
+              });
+              const data = await r.json();
+              msg.textContent = data.message || data.error;
+            });
+            li.append(' ', reset);
+          }
+        }
+
+        list.appendChild(li);
       });
-      const data = await r.json();
-      document.getElementById('message').textContent = data.message || data.error;
-      loadStaff();
-    });
-    li.appendChild(btn);
-    const reset = document.createElement('button');
-reset.type = 'button';
-reset.textContent = 'Reset password';
-reset.addEventListener('click', async () => {
-  const pw = prompt('New temporary password for ' + u.username + ' (8+ characters):');
-  if (!pw) return;
-  const r = await fetch('/api/staff/' + u.user_id + '/password', {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: pw })
-  });
-  const data = await r.json();
-  document.getElementById('message').textContent = data.message || data.error;
-});
-li.append(' ', reset);
-  }
-
-  list.appendChild(li);
-});
     }
 
     document.getElementById('staff-form').addEventListener('submit', async (e) => {
@@ -85,12 +103,17 @@ li.append(' ', reset);
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          username: document.getElementById('s-username').value,
-          password: document.getElementById('s-password').value
+          first_name: document.getElementById('first').value,
+          last_name: document.getElementById('last').value,
+          middle_initial: document.getElementById('mi').value,
+          phone: document.getElementById('phone').value,
+          job_title: document.getElementById('title').value,
+          username: document.getElementById('username').value,
+          password: document.getElementById('password').value
         })
       });
       const data = await res.json();
-      document.getElementById('message').textContent = data.message || data.error;
+      msg.textContent = data.message || data.error;
       if (res.ok) {
         e.target.reset();
         loadStaff();

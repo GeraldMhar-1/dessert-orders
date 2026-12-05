@@ -32,69 +32,6 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-app.get('/api/staff', requireAdmin, async (req, res) => {
-  try {
-    const [rows] = await db.query(
-      'SELECT user_id, username, role, is_active FROM user_account ORDER BY role, username'
-    );
-    res.json(rows);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Database error' });
-  }
-});
-
-app.post('/api/staff', requireAdmin, async (req, res) => {
-  const username = (req.body.username || '').trim();
-  const password = req.body.password || '';
-
-  if (!/^[A-Za-z0-9_.-]{3,50}$/.test(username)) {
-    return res.status(400).json({
-      error: 'Username must be 3-50 characters: letters, numbers, . _ -'
-    });
-  }
-  if (password.length < 8) {
-    return res.status(400).json({ error: 'Password must be at least 8 characters' });
-  }
-
-  try {
-    const hash = await bcrypt.hash(password, 12);
-    await db.query(
-      'INSERT INTO user_account (username, password_hash, role) VALUES (?, ?, ?)',
-      [username, hash, 'staff']
-    );
-    res.status(201).json({ message: 'Staff account created' });
-  } catch (err) {
-    if (err.code === 'ER_DUP_ENTRY') {
-      return res.status(409).json({ error: 'That username is already taken' });
-    }
-    console.error(err);
-    res.status(500).json({ error: 'Database error' });
-  }
-});
-
-app.patch('/api/staff/:id/active', requireAdmin, async (req, res) => {
-  const { is_active } = req.body;
-
-  if (typeof is_active !== 'boolean') {
-    return res.status(400).json({ error: 'is_active must be true or false' });
-  }
-
-  try {
-    const [result] = await db.query(
-      "UPDATE user_account SET is_active = ? WHERE user_id = ? AND role = 'staff'",
-      [is_active ? 1 : 0, req.params.id]
-    );
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ error: 'Staff account not found' });
-    }
-    res.json({ message: is_active ? 'Account enabled' : 'Account disabled' });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Database error' });
-  }
-});
-
 app.post('/api/login', async (req, res) => {
   const { username, password } = req.body;
   if (!username || !password) {
@@ -103,7 +40,7 @@ app.post('/api/login', async (req, res) => {
 
   try {
     const [rows] = await db.query(
-      'SELECT user_id, username, password_hash, role, is_active FROM user_account WHERE username = ?',
+      'SELECT user_id, username, password_hash, role, is_active, must_change_password FROM user_account WHERE username = ?',
       [username]
     );
     const user = rows[0];
@@ -117,7 +54,12 @@ app.post('/api/login', async (req, res) => {
 
     req.session.regenerate((err) => {
       if (err) return res.status(500).json({ error: 'Login failed' });
-      req.session.user = { user_id: user.user_id, username: user.username, role: user.role };
+      req.session.user = {
+        user_id: user.user_id,
+        username: user.username,
+        role: user.role,
+        must_change_password: user.must_change_password
+};
       res.json(req.session.user);
     });
   } catch (err) {
@@ -141,7 +83,7 @@ app.use('/api', async (req, res, next) => {
 
   try {
     const [rows] = await db.query(
-      'SELECT role, is_active FROM user_account WHERE user_id = ?',
+      'SELECT role, is_active, must_change_password FROM user_account WHERE user_id = ?',
       [req.session.user.user_id]
     );
     if (rows.length === 0 || !rows[0].is_active) {
@@ -149,7 +91,18 @@ app.use('/api', async (req, res, next) => {
         res.status(401).json({ error: 'Please log in' });
       });
     }
+
     req.session.user.role = rows[0].role;
+    req.session.user.must_change_password = !!rows[0].must_change_password;
+
+    // While a password change is pending, only these two routes work
+    const allowed = ['/me', '/me/password'];
+    if (rows[0].must_change_password && !allowed.includes(req.path)) {
+      return res.status(403).json({
+        error: 'You must change your password first',
+        code: 'PASSWORD_CHANGE_REQUIRED'
+      });
+    }
     next();
   } catch (err) {
     console.error(err);
@@ -507,20 +460,154 @@ app.post('/api/me/password', async (req, res) => {
 
     const hash = await bcrypt.hash(new_password, 12);
     await db.query(
-      'UPDATE user_account SET password_hash = ? WHERE user_id = ?',
+      'UPDATE user_account SET password_hash = ?, must_change_password = 0 WHERE user_id = ?',
       [hash, req.session.user.user_id]
     );
-    res.json({ message: 'Password changed' });
+    req.session.user.must_change_password = false;
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Database error' });
   }
 });
 
-// Admin: set a new temporary password for a staff member
+// List all employees, with their login details if they have one
+app.get('/api/staff', requireAdmin, async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      `SELECT e.employee_id, e.first_name, e.last_name, e.middle_initial,
+              e.phone, e.job_title, e.hire_date, e.is_active,
+              u.username, u.role
+       FROM employee e
+       LEFT JOIN user_account u ON u.user_id = e.user_id
+       ORDER BY e.is_active DESC, e.last_name, e.first_name`
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+// Add an employee, optionally with a login
+app.post('/api/staff', requireAdmin, async (req, res) => {
+  const first = (req.body.first_name || '').trim();
+  const last = (req.body.last_name || '').trim();
+  const mi = (req.body.middle_initial || '').trim().toUpperCase();
+  const phone = (req.body.phone || '').trim();
+  const jobTitle = (req.body.job_title || '').trim() || 'Staff';
+  const username = (req.body.username || '').trim();
+  const password = req.body.password || '';
+  const wantsLogin = username !== '' || password !== '';
+
+  if (!first || !last || !phone) {
+    return res.status(400).json({ error: 'First name, last name, and phone are required' });
+  }
+  if (mi && !/^[A-Z]$/.test(mi)) {
+    return res.status(400).json({ error: 'Middle initial must be a single letter' });
+  }
+  if (wantsLogin) {
+    if (!/^[A-Za-z0-9_.-]{3,50}$/.test(username)) {
+      return res.status(400).json({
+        error: 'Username must be 3-50 characters: letters, numbers, . _ -'
+      });
+    }
+    if (password.length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters' });
+    }
+  }
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    let userId = null;
+    if (wantsLogin) {
+      const hash = await bcrypt.hash(password, 12);
+      const [u] = await conn.query(
+        "INSERT INTO user_account (username, password_hash, role, must_change_password) VALUES (?, ?, 'staff', 1)",
+        [username, hash]
+      );
+      userId = u.insertId;
+    }
+
+    await conn.query(
+      `INSERT INTO employee
+         (user_id, last_name, first_name, middle_initial, phone, job_title, hire_date)
+       VALUES (?, ?, ?, ?, ?, ?, CURDATE())`,
+      [userId, last, first, mi || null, phone, jobTitle]
+    );
+
+    await conn.commit();
+    res.status(201).json({
+      message: wantsLogin
+        ? 'Employee and login created. They must change the password at first login.'
+        : 'Employee added (no login)'
+    });
+  } catch (err) {
+    await conn.rollback();
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'That username is already taken' });
+    }
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  } finally {
+    conn.release();
+  }
+});
+
+// Disable or re-enable an employee (and their login, if any)
+app.patch('/api/staff/:id/active', requireAdmin, async (req, res) => {
+  const { is_active } = req.body;
+  if (typeof is_active !== 'boolean') {
+    return res.status(400).json({ error: 'is_active must be true or false' });
+  }
+
+  try {
+    const [rows] = await db.query(
+      `SELECT e.user_id, u.role
+       FROM employee e
+       LEFT JOIN user_account u ON u.user_id = e.user_id
+       WHERE e.employee_id = ?`,
+      [req.params.id]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ error: 'Employee not found' });
+    }
+    if (rows[0].role === 'admin') {
+      return res.status(400).json({ error: 'Admin accounts cannot be disabled here' });
+    }
+
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.query(
+        'UPDATE employee SET is_active = ? WHERE employee_id = ?',
+        [is_active ? 1 : 0, req.params.id]
+      );
+      if (rows[0].user_id) {
+        await conn.query(
+          'UPDATE user_account SET is_active = ? WHERE user_id = ?',
+          [is_active ? 1 : 0, rows[0].user_id]
+        );
+      }
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+
+    res.json({ message: is_active ? 'Employee enabled' : 'Employee disabled' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+// Set a temporary password (they must change it at next login)
 app.patch('/api/staff/:id/password', requireAdmin, async (req, res) => {
   const password = req.body.password || '';
-
   if (password.length < 8) {
     return res.status(400).json({ error: 'Password must be at least 8 characters' });
   }
@@ -528,14 +615,16 @@ app.patch('/api/staff/:id/password', requireAdmin, async (req, res) => {
   try {
     const hash = await bcrypt.hash(password, 12);
     const [result] = await db.query(
-      "UPDATE user_account SET password_hash = ? WHERE user_id = ? AND role = 'staff'",
+      `UPDATE user_account u
+       JOIN employee e ON e.user_id = u.user_id
+       SET u.password_hash = ?, u.must_change_password = 1
+       WHERE e.employee_id = ? AND u.role = 'staff'`,
       [hash, req.params.id]
     );
     if (result.affectedRows === 0) {
-      return res.status(404).json({ error: 'Staff account not found' });
+      return res.status(404).json({ error: 'No staff login found for that employee' });
     }
-    await endSessionsFor(req.params.id);
-    res.json({ message: 'Password reset. Share it with them and ask them to change it.' });
+    res.json({ message: 'Temporary password set. They must change it at next login.' });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Database error' });

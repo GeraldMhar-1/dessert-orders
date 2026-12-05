@@ -6,6 +6,11 @@
   }
   const user = await res.json();
 
+  if (user.must_change_password && location.pathname !== '/account.html') {
+  location.href = '/account.html';
+  return;
+  }
+
   const bar = document.getElementById('auth-bar');
   if (bar) {
     bar.textContent = 'Logged in as ' + user.username + ' (' + user.role + ') ';
