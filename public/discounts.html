@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Promo codes · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="auth-bar"></div>
+  <script src="/auth.js"></script>
+
+  <h1>Promo codes</h1>
+  <p id="message"></p>
+
+  <p>A used code counts once for each order it is put on.</p>
+  <ul id="list"></ul>
+
+  <h2>Add a promo code</h2>
+  <form id="add-form">
+    <input id="d-code" placeholder="Code, e.g. HARVEST10" maxlength="30" required>
+    <label>Type
+      <select id="d-type">
+        <option value="percent">Percent off the subtotal</option>
+        <option value="fixed">Fixed amount off (₱)</option>
+      </select>
+    </label>
+    <label>Value
+      <input id="d-value" type="number" min="0" step="0.01" required>
+    </label>
+    <label>Valid from
+      <input id="d-from" type="date" required>
+    </label>
+    <label>Valid until
+      <input id="d-until" type="date" required>
+    </label>
+    <label>Most uses (leave empty for no limit)
+      <input id="d-uses" type="number" min="1" step="1">
+    </label>
+    <button type="submit">Add code</button>
+  </form>
+
+  <script>
+    const msg = document.getElementById('message');
+    let me = null;
+
+    const el = (tag, text) => {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    function send(method, url, body) {
+      return fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      }).then(async r => ({ ok: r.ok, data: await r.json() }));
+    }
+    function day(value) {
+      return value ? String(value).slice(0, 10) : '—';
+    }
+
+    async function loadAll() {
+      const res = await fetch('/api/discounts');
+      const rows = await res.json();
+      const list = document.getElementById('list');
+      list.textContent = '';
+
+      if (!res.ok) {
+        msg.textContent = rows.error || 'Could not load the promo codes.';
+        return;
+      }
+      if (rows.length === 0) {
+        list.appendChild(el('li', 'No promo codes yet.'));
+        return;
+      }
+
+      rows.forEach(d => {
+        const li = el('li');
+        li.textContent = d.code +
+          ' · ' + (d.discount_type === 'percent'
+            ? Number(d.value) + '% off'
+            : '₱' + Number(d.value).toFixed(2) + ' off') +
+          ' · ' + day(d.valid_from) + ' to ' + day(d.valid_until) +
+          ' · used ' + d.uses +
+          (d.max_uses === null ? '' : ' of ' + d.max_uses) +
+          (d.is_active ? '' : ' · turned off') + ' ';
+
+        const toggle = el('button', d.is_active ? 'Turn off' : 'Turn on');
+        toggle.type = 'button';
+        toggle.addEventListener('click', async () => {
+          const r = await send('PATCH', '/api/discounts/' + d.discount_id,
+            { is_active: !d.is_active });
+          msg.textContent = r.data.message || r.data.error;
+          if (r.ok) loadAll();
+        });
+        li.appendChild(toggle);
+        list.appendChild(li);
+      });
+    }
+
+    document.getElementById('add-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const uses = document.getElementById('d-uses').value;
+      const r = await send('POST', '/api/discounts', {
+        code: document.getElementById('d-code').value,
+        discount_type: document.getElementById('d-type').value,
+        value: Number(document.getElementById('d-value').value),
+        valid_from: document.getElementById('d-from').value,
+        valid_until: document.getElementById('d-until').value,
+        max_uses: uses === '' ? null : Number(uses)
+      });
+      msg.textContent = r.data.message || r.data.error;
+      if (r.ok) {
+        e.target.reset();
+        loadAll();
+      }
+    });
+
+    (async () => {
+      me = await window.mePromise;
+      if (!me) return;
+      if (me.role !== 'admin') {
+        document.querySelector('h1').textContent = 'Promo codes is for admin accounts';
+        msg.textContent = 'Ask an admin to add or turn off a promo code.';
+        document.querySelectorAll('h2, form, #list').forEach(n => { n.hidden = true; });
+        return;
+      }
+      loadAll();
+    })();
+  </script>
+</body>
+</html>

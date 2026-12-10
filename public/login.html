@@ -1,15 +1,15 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <title>Log in</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in · Dessert Orders</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <h1>Dessert Orders</h1>
   <form id="login-form">
-    <input id="username" placeholder="Username" required>
-    <input id="password" type="password" placeholder="Password" required>
+    <input id="username" placeholder="Username" autocomplete="username" required>
+    <input id="password" type="password" placeholder="Password" autocomplete="current-password" required>
     <button type="submit">Log in</button>
   </form>
   <p id="message"></p>
@@ -19,6 +19,7 @@
   <script>
     document.getElementById('login-form').addEventListener('submit', async (e) => {
       e.preventDefault();
+      const msg = document.getElementById('message');
       const res = await fetch('/api/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -27,12 +28,11 @@
           password: document.getElementById('password').value
         })
       });
+      const data = await res.json();
       if (res.ok) {
-        const data = await res.json();
         location.href = data.must_change_password ? '/account.html' : '/';
       } else {
-        const data = await res.json();
-        document.getElementById('message').textContent = data.error;
+        msg.textContent = data.error || 'Could not log in.';
       }
     });
   </script>

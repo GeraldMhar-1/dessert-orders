@@ -113,16 +113,21 @@ CREATE TABLE dessert_size (
 -- 3. INGREDIENTS: recipes, allergens
 -- ---------------------------------------------------------------------
 
+-- unit_cost is the price in pesos of one unit of the ingredient, so the
+-- price of one g, kg, ml, l or pc, matching the unit column. A recipe's cost
+-- is calculated from it and is never stored. It never changes an order total.
 CREATE TABLE ingredient (
   ingredient_id INT           NOT NULL AUTO_INCREMENT,
   name          VARCHAR(100)  NOT NULL,
   unit          VARCHAR(10)   NOT NULL,
   reorder_level DECIMAL(10,3) NOT NULL DEFAULT 0,
+  unit_cost     DECIMAL(10,2) NOT NULL DEFAULT 0,
   is_active     TINYINT       NOT NULL DEFAULT 1,
   PRIMARY KEY (ingredient_id),
   UNIQUE KEY uq_ingredient_name (name),
   CONSTRAINT chk_ingredient_unit CHECK (unit IN ('g', 'kg', 'ml', 'l', 'pc')),
-  CONSTRAINT chk_ingredient_reorder CHECK (reorder_level >= 0)
+  CONSTRAINT chk_ingredient_reorder CHECK (reorder_level >= 0),
+  CONSTRAINT chk_ingredient_cost CHECK (unit_cost >= 0)
 ) ENGINE=InnoDB;
 
 -- Bridge: which ingredients a dessert uses (amount for the base recipe).

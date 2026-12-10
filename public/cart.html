@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cart · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="auth-bar"></div>
+  <script src="/auth.js"></script>
+
+  <h1>Cart and checkout</h1>
+
+  <ul id="cart"></ul>
+  <p id="subtotal"></p>
+
+  <form id="checkout-form">
+    <label>Pickup or delivery
+      <select id="fulfillment">
+        <option value="pickup">Pickup</option>
+        <option value="delivery">Delivery</option>
+      </select>
+    </label>
+    <label id="address-field" hidden>Delivery address
+      <input id="address" maxlength="255">
+    </label>
+    <label>When do you need it?
+      <input id="due" type="datetime-local" required>
+    </label>
+    <p id="hint"></p>
+    <button type="submit">Place order</button>
+  </form>
+  <p id="message"></p>
+
+  <script>
+    const msg = document.getElementById('message');
+    let cart = [];
+    let deliveryFee = 0;
+    let leadDays = 0;
+
+    function toLocalInput(d) {
+      const p = n => String(n).padStart(2, '0');
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+        'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+    }
+
+    function render() {
+      const ul = document.getElementById('cart');
+      const sub = document.getElementById('subtotal');
+      ul.textContent = '';
+
+      if (cart.length === 0) {
+        sub.textContent = 'Your cart is empty.';
+        document.getElementById('checkout-form').hidden = true;
+        const li = document.createElement('li');
+        li.append('Pick something from the ');
+        const a = document.createElement('a');
+        a.href = '/';
+        a.textContent = 'menu';
+        li.append(a, '.');
+        ul.appendChild(li);
+        return;
+      }
+      document.getElementById('checkout-form').hidden = false;
+
+      let subtotal = 0;
+      cart.forEach((item, idx) => {
+        const line = Number(item.price) * item.quantity;
+        subtotal += line;
+
+        const li = document.createElement('li');
+
+        const name = document.createElement('div');
+        name.textContent = item.dessert + ' (' + item.label + ') · ' +
+          window.money(item.price) + ' each';
+        li.appendChild(name);
+
+        const qty = document.createElement('input');
+        qty.type = 'number';
+        qty.min = '1';
+        qty.max = '100';
+        qty.step = '1';
+        qty.value = item.quantity;
+        qty.setAttribute('aria-label', 'Quantity for ' + item.dessert);
+        qty.addEventListener('change', () => {
+          const v = Number(qty.value);
+          item.quantity = Number.isInteger(v) && v > 0 ? Math.min(v, 100) : 1;
+          window.writeCart(cart);
+          render();
+        });
+
+        const note = document.createElement('input');
+        note.placeholder = 'Note, e.g. message on the cake (optional)';
+        note.maxLength = 255;
+        note.value = item.note || '';
+        note.addEventListener('change', () => {
+          item.note = note.value.trim();
+          window.writeCart(cart);
+        });
+
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.textContent = 'Remove';
+        rm.addEventListener('click', () => {
+          cart.splice(idx, 1);
+          window.writeCart(cart);
+          render();
+        });
+
+        li.append(qty, note, rm);
+        ul.appendChild(li);
+      });
+
+      const delivery = document.getElementById('fulfillment').value === 'delivery';
+      const fee = delivery ? deliveryFee : 0;
+      sub.textContent = 'Subtotal: ' + window.money(subtotal) +
+        (delivery ? ' · Delivery fee: ' + window.money(fee) : '') +
+        ' · Total: ' + window.money(subtotal + fee);
+    }
+
+    function updateDelivery() {
+      const delivery = document.getElementById('fulfillment').value === 'delivery';
+      document.getElementById('address-field').hidden = !delivery;
+      document.getElementById('address').required = delivery;
+      render();
+    }
+
+    document.getElementById('fulfillment').addEventListener('change', updateDelivery);
+
+    document.getElementById('checkout-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (cart.length === 0) {
+        msg.textContent = 'Your cart is empty.';
+        return;
+      }
+
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fulfillment_type: document.getElementById('fulfillment').value,
+          delivery_address: document.getElementById('address').value.trim(),
+          due_date: document.getElementById('due').value,
+          items: cart.map(i => ({
+            size_id: i.size_id,
+            quantity: i.quantity,
+            note: i.note || ''
+          }))
+        })
+      });
+      const data = await res.json();
+
+      if (res.ok) {
+        window.writeCart([]);
+        location.href = '/my-orders.html';
+      } else {
+        msg.textContent = data.error || 'Could not place the order.';
+      }
+    });
+
+    (async () => {
+      const user = await window.mePromise;
+      if (!user) return;
+      if (user.role !== 'customer') {
+        document.body.querySelector('h1').textContent = 'Only a customer account can order';
+        document.getElementById('checkout-form').hidden = true;
+        document.getElementById('subtotal').textContent = '';
+        return;
+      }
+
+      deliveryFee = Number(user.delivery_fee || 0);
+      if (user.customer && user.customer.address) {
+        document.getElementById('address').value = user.customer.address;
+      }
+
+      cart = window.readCart();
+      leadDays = cart.reduce((m, i) => Math.max(m, Number(i.lead_time_days || 0)), 0);
+
+      const min = new Date(Date.now() + leadDays * 86400000);
+      document.getElementById('due').min = toLocalInput(min);
+      document.getElementById('hint').textContent =
+        leadDays > 0 ? 'Your cart needs at least ' + leadDays + ' day(s) of notice.' : '';
+
+      render();
+    })();
+  </script>
+</body>
+</html>

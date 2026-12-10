@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recipes · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="auth-bar"></div>
+  <script src="/auth.js"></script>
+
+  <h1>Recipes and allergens</h1>
+  <p id="message"></p>
+  <p>Set the base recipe of each dessert. The dessert's allergens come from
+    these ingredients, so a customer sees them on the menu.</p>
+  <p>The cost below comes from each ingredient's unit cost. It is calculated
+    every time and never saved. It never changes an order total.</p>
+
+  <div id="desserts"></div>
+
+  <script>
+    const msg = document.getElementById('message');
+    let me = null;
+    let ingredients = [];
+
+    const el = (tag, text) => {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    function add(box, tag, text) {
+      const node = el(tag, text);
+      box.appendChild(node);
+      return node;
+    }
+    function send(method, url, body) {
+      return fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      }).then(async r => ({ ok: r.ok, data: await r.json() }));
+    }
+
+    // Money in pesos, always 2 decimals.
+    function money(value) {
+      const n = Number(value || 0);
+      return (n < 0 ? '-₱' : '₱') + Math.abs(n).toFixed(2);
+    }
+
+    function allergenLine(box, allergens) {
+      const line = el('p');
+      line.append('Contains: ' +
+        (allergens.contains.length ? allergens.contains.join(', ') : 'nothing listed'));
+      if (allergens.may_contain.length) {
+        line.append(' · May contain: ' + allergens.may_contain.join(', '));
+      }
+      box.appendChild(line);
+    }
+
+    function ingredientSelect() {
+      const select = el('select');
+      ingredients.filter(i => i.is_active).forEach(i => {
+        const o = el('option', i.name + ' (' + i.unit + ')');
+        o.value = i.ingredient_id;
+        select.appendChild(o);
+      });
+      return select;
+    }
+
+    async function drawDessert(section, dessert) {
+      const res = await fetch('/api/desserts/' + dessert.dessert_id + '/recipe');
+      const data = await res.json();
+
+      if (!res.ok) {
+        add(section, 'p', data.error || 'Could not load this recipe.');
+        return;
+      }
+
+      allergenLine(section, data.allergens);
+
+      if (data.items.length === 0) {
+        add(section, 'p', 'No ingredients yet.');
+      } else {
+        const ul = el('ul');
+        data.items.forEach(line => {
+          const li = el('li');
+          li.append(line.name + ' ');
+
+          const qty = el('input');
+          qty.type = 'number';
+          qty.min = '0.001';
+          qty.step = '0.001';
+          qty.value = line.quantity;
+          qty.setAttribute('aria-label', 'Quantity of ' + line.name);
+
+          const save = el('button', 'Save');
+          save.type = 'button';
+          save.addEventListener('click', async () => {
+            const r = await send('PATCH',
+              '/api/desserts/' + dessert.dessert_id + '/recipe/' + line.ingredient_id,
+              { quantity: Number(qty.value) });
+            msg.textContent = r.data.message || r.data.error;
+            if (r.ok) loadAll();
+          });
+
+          const rm = el('button', 'Remove');
+          rm.type = 'button';
+          rm.addEventListener('click', async () => {
+            const r = await send('DELETE',
+              '/api/desserts/' + dessert.dessert_id + '/recipe/' + line.ingredient_id);
+            msg.textContent = r.data.message || r.data.error;
+            if (r.ok) loadAll();
+          });
+
+          li.append(qty, ' ' + line.unit + ' ', save, rm, ' · ' +
+            (line.has_cost
+              ? money(line.line_cost) + ' (' + money(line.unit_cost) + ' per ' + line.unit + ')'
+              : 'no cost yet'));
+          ul.appendChild(li);
+        });
+        section.appendChild(ul);
+      }
+
+      // Recipe cost and the cost of each size. Read-only, never stored.
+      add(section, 'p', 'Recipe cost of the base recipe: ' + money(data.recipe_cost));
+      if (data.items.some(l => !l.has_cost)) {
+        add(section, 'p', 'A line with "no cost yet" counts as ' + money(0) + '.');
+      }
+      if (data.sizes.length > 0) {
+        const table = el('table');
+        const head = el('tr');
+        ['Size', 'Price', 'Cost', 'Margin', 'Margin %'].forEach(h =>
+          head.appendChild(el('th', h)));
+        table.appendChild(head);
+        data.sizes.forEach(s => {
+          const row = el('tr');
+          row.appendChild(el('td', s.label + (s.is_available ? '' : ' · unavailable')));
+          row.appendChild(el('td', money(s.price)));
+          row.appendChild(el('td', money(s.cost)));
+          row.appendChild(el('td', money(s.margin)));
+          row.appendChild(el('td',
+            s.margin_percent === null ? 'no price' : Number(s.margin_percent).toFixed(2) + '%'));
+          table.appendChild(row);
+        });
+        section.appendChild(table);
+      }
+
+      add(section, 'h4', 'Add an ingredient');
+      const form = el('form');
+      const select = ingredientSelect();
+      const qty = el('input');
+      qty.type = 'number';
+      qty.min = '0.001';
+      qty.step = '0.001';
+      qty.placeholder = 'Amount for the base recipe';
+      qty.required = true;
+      qty.setAttribute('aria-label', 'Amount');
+      const btn = el('button', 'Add line');
+      btn.type = 'submit';
+      form.append(select, qty, btn);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const r = await send('POST', '/api/desserts/' + dessert.dessert_id + '/recipe', {
+          ingredient_id: Number(select.value),
+          quantity: Number(qty.value)
+        });
+        msg.textContent = r.data.message || r.data.error;
+        if (r.ok) loadAll();
+      });
+      section.appendChild(form);
+    }
+
+    async function loadAll() {
+      const res = await fetch('/api/menu');
+      const cats = await res.json();
+      const box = document.getElementById('desserts');
+      box.textContent = '';
+
+      if (!res.ok) {
+        msg.textContent = cats.error || 'Could not load the menu.';
+        return;
+      }
+
+      const all = cats.flatMap(c => c.desserts.map(d => ({ ...d, category: c.name })));
+      if (all.length === 0) {
+        box.appendChild(el('p', 'The menu has no desserts yet.'));
+        return;
+      }
+
+      for (const d of all) {
+        const section = el('section');
+        add(section, 'h2', d.name + ' · ' + d.category);
+        box.appendChild(section);
+        await drawDessert(section, d);
+      }
+    }
+
+    (async () => {
+      me = await window.mePromise;
+      if (!me) return;
+      if (me.role === 'customer') {
+        document.querySelector('h1').textContent = 'Recipes is for staff accounts';
+        msg.textContent = 'The menu shows what each dessert contains.';
+        document.querySelectorAll('p, #desserts').forEach(n => {
+          if (n.tagName !== 'P' || n.id === 'message') return;
+          n.hidden = true;
+        });
+        document.getElementById('desserts').hidden = true;
+        return;
+      }
+
+      const res = await fetch('/api/ingredients');
+      ingredients = await res.json();
+      if (!res.ok) {
+        msg.textContent = ingredients.error || 'Could not load the ingredients.';
+        return;
+      }
+      loadAll();
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My orders · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="auth-bar"></div>
+  <script src="/auth.js"></script>
+
+  <h1>My orders</h1>
+  <ul id="list"></ul>
+  <div id="details"></div>
+  <p id="message"></p>
+
+  <script>
+    const msg = document.getElementById('message');
+
+    async function loadOrders() {
+      const res = await fetch('/api/my/orders');
+      const orders = await res.json();
+      const list = document.getElementById('list');
+      list.textContent = '';
+
+      if (!res.ok) {
+        msg.textContent = orders.error || 'Could not load your orders.';
+        return;
+      }
+      if (orders.length === 0) {
+        const li = document.createElement('li');
+        li.textContent = 'No orders yet. ';
+        const a = document.createElement('a');
+        a.href = '/';
+        a.textContent = 'See the menu';
+        li.append(a);
+        list.appendChild(li);
+        return;
+      }
+
+      orders.forEach(o => {
+        const li = document.createElement('li');
+        const paid = Number(o.paid);
+        const due = o.status === 'cancelled' ? 0 : Number(o.total) - paid;
+
+        li.textContent = '#' + o.order_id + ' · ' + o.status +
+          ' · due ' + new Date(o.due_date).toLocaleString() +
+          ' · ' + window.money(o.total) +
+          (due > 0 ? ' · balance ' + window.money(due) : ' · paid') + ' ';
+
+        const view = document.createElement('button');
+        view.type = 'button';
+        view.textContent = 'View';
+        view.addEventListener('click', () => showDetails(o.order_id));
+        li.appendChild(view);
+
+        if (o.status === 'pending') {
+          const cancel = document.createElement('button');
+          cancel.type = 'button';
+          cancel.textContent = 'Cancel';
+          cancel.addEventListener('click', () => cancelOrder(o.order_id));
+          li.append(' ', cancel);
+        }
+        list.appendChild(li);
+      });
+    }
+
+    async function cancelOrder(id) {
+      if (!confirm('Cancel order #' + id + '?')) return;
+      const res = await fetch('/api/orders/' + id + '/cancel', { method: 'POST' });
+      const data = await res.json();
+      msg.textContent = data.message || data.error;
+      document.getElementById('details').textContent = '';
+      loadOrders();
+    }
+
+    async function showDetails(id) {
+      const res = await fetch('/api/my/orders/' + id);
+      const o = await res.json();
+      const box = document.getElementById('details');
+      box.textContent = '';
+
+      if (!res.ok) {
+        box.textContent = o.error || 'Could not load that order.';
+        return;
+      }
+
+      const add = (tag, text) => {
+        const el = document.createElement(tag);
+        el.textContent = text;
+        box.appendChild(el);
+        return el;
+      };
+
+      add('h2', 'Order #' + o.order_id + ' · ' + o.status);
+      add('p', 'Placed ' + new Date(o.created_at).toLocaleString() +
+        ' · due ' + new Date(o.due_date).toLocaleString() +
+        ' · ' + o.fulfillment_type);
+      if (o.fulfillment_type === 'delivery') {
+        add('p', 'Deliver to: ' + o.delivery_address);
+      }
+
+      add('h3', 'Items');
+      const ul = document.createElement('ul');
+      o.items.forEach(i => {
+        const li = document.createElement('li');
+        li.textContent = i.quantity + ' × ' + i.dessert + ' (' + i.label + ') @ ' +
+          window.money(i.unit_price) + ' = ' + window.money(i.line_total) +
+          (i.note ? ' — "' + i.note + '"' : '');
+        ul.appendChild(li);
+      });
+      box.appendChild(ul);
+
+      add('p', 'Subtotal: ' + window.money(o.subtotal));
+      if (Number(o.discount_amount) > 0) add('p', 'Discount: −' + window.money(o.discount_amount));
+      if (Number(o.delivery_fee) > 0) add('p', 'Delivery fee: ' + window.money(o.delivery_fee));
+      add('p', 'Total: ' + window.money(o.total) + ' · Paid: ' + window.money(o.paid) +
+        ' · Balance: ' + window.money(o.balance));
+
+      add('h3', 'Payments');
+      if (o.payments.length === 0) {
+        add('p', 'No payments yet.');
+      } else {
+        const pl = document.createElement('ul');
+        o.payments.forEach(p => {
+          const li = document.createElement('li');
+          li.textContent = window.money(p.amount) + ' · ' + p.method + ' · ' +
+            String(p.paid_date).slice(0, 10);
+          pl.appendChild(li);
+        });
+        box.appendChild(pl);
+      }
+
+      if (o.status !== 'cancelled' && Number(o.balance) > 0) {
+        add('h3', 'Record a payment');
+        const form = document.createElement('form');
+        const amount = document.createElement('input');
+        amount.type = 'number';
+        amount.min = '0.01';
+        amount.step = '0.01';
+        amount.value = Number(o.balance).toFixed(2);
+        amount.required = true;
+        amount.setAttribute('aria-label', 'Payment amount');
+
+        const method = document.createElement('select');
+        [['cash', 'Cash'], ['gcash', 'GCash'], ['bank transfer', 'Bank transfer']]
+          .forEach(([v, t]) => {
+            const opt = document.createElement('option');
+            opt.value = v;
+            opt.textContent = t;
+            method.appendChild(opt);
+          });
+
+        const pay = document.createElement('button');
+        pay.type = 'submit';
+        pay.textContent = 'Record payment';
+
+        form.append(amount, method, pay);
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const r = await fetch('/api/orders/' + o.order_id + '/payments', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ amount: Number(amount.value), method: method.value })
+          });
+          const data = await r.json();
+          msg.textContent = data.message || data.error;
+          if (r.ok) {
+            showDetails(o.order_id);
+            loadOrders();
+          }
+        });
+        box.appendChild(form);
+      }
+
+      // A promo code, only on an order the shop can still change
+      if (o.status !== 'cancelled' && o.status !== 'completed') {
+        add('h3', 'Have a promo code?');
+        const form = document.createElement('form');
+        const code = document.createElement('input');
+        code.placeholder = 'Code, e.g. HARVEST10';
+        code.maxLength = 30;
+        code.required = true;
+        code.setAttribute('aria-label', 'Promo code');
+
+        const apply = document.createElement('button');
+        apply.type = 'submit';
+        apply.textContent = 'Apply code';
+
+        form.append(code, apply);
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const r = await fetch('/api/orders/' + o.order_id + '/discount', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: code.value })
+          });
+          const data = await r.json();
+          msg.textContent = data.message
+            ? data.message + ' · −' + window.money(data.discount_amount)
+            : data.error;
+          if (r.ok) {
+            showDetails(o.order_id);
+            loadOrders();
+          }
+        });
+        box.appendChild(form);
+      }
+
+      add('h3', 'Progress');
+      const tl = document.createElement('ul');
+      o.history.forEach(h => {
+        const li = document.createElement('li');
+        li.textContent = h.status + ' · ' + new Date(h.changed_at).toLocaleString();
+        tl.appendChild(li);
+      });
+      box.appendChild(tl);
+
+      if (o.status === 'pending') {
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.textContent = 'Cancel this order';
+        cancel.addEventListener('click', () => cancelOrder(o.order_id));
+        box.appendChild(cancel);
+      }
+    }
+
+    (async () => {
+      const user = await window.mePromise;
+      if (!user) return;
+      if (user.role !== 'customer') {
+        document.querySelector('h1').textContent = 'My orders is for customer accounts';
+        document.getElementById('list').hidden = true;
+        return;
+      }
+      loadOrders();
+    })();
+  </script>
+</body>
+</html>

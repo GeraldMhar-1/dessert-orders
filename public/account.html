@@ -1,17 +1,19 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <title>My account</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Account · Dessert Orders</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <div id="auth-bar"></div>
   <script src="/auth.js"></script>
 
-  <p><a href="/">← Menu</a></p>
-  <h1>Change password</h1>
+  <h1>My account</h1>
+  <div id="profile"></div>
 
+  <h2>Change password</h2>
+  <p id="warning" hidden>You must change your password before you can use the other pages.</p>
   <form id="pw-form">
     <input id="current" type="password" placeholder="Current password" required>
     <input id="new" type="password" placeholder="New password (8+ characters)" minlength="8" required>
@@ -21,6 +23,29 @@
   <p id="message"></p>
 
   <script>
+    (async () => {
+      const user = await window.mePromise;
+      if (!user) return;
+
+      if (user.must_change_password) document.getElementById('warning').hidden = false;
+
+      const box = document.getElementById('profile');
+      const add = (tag, text) => {
+        const el = document.createElement(tag);
+        el.textContent = text;
+        box.appendChild(el);
+      };
+      add('p', 'Username: ' + user.username + ' · role: ' + user.role);
+      if (user.customer) {
+        const c = user.customer;
+        const name = [c.first_name, c.middle_initial ? c.middle_initial + '.' : '', c.last_name]
+          .filter(Boolean).join(' ');
+        add('p', 'Name: ' + name);
+        add('p', 'Phone: ' + c.phone);
+        if (c.address) add('p', 'Address: ' + c.address);
+      }
+    })();
+
     document.getElementById('pw-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const msg = document.getElementById('message');
@@ -41,7 +66,11 @@
       });
       const data = await res.json();
       msg.textContent = data.message || data.error;
-      if (res.ok) e.target.reset();
+      if (res.ok) {
+        e.target.reset();
+        document.getElementById('warning').hidden = true;
+        location.href = '/';
+      }
     });
   </script>
 </body>

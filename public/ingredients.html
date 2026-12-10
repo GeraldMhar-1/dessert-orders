@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ingredients · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="auth-bar"></div>
+  <script src="/auth.js"></script>
+
+  <h1>Ingredients</h1>
+  <p id="message"></p>
+
+  <h2>Add an ingredient</h2>
+  <form id="add-form">
+    <input id="a-name" placeholder="Name, e.g. Fresh milk" maxlength="100" required>
+    <label>Unit
+      <select id="a-unit" required>
+        <option value="g">g</option>
+        <option value="kg">kg</option>
+        <option value="ml">ml</option>
+        <option value="l">l</option>
+        <option value="pc">pc</option>
+      </select>
+    </label>
+    <label>Reorder level (warn at or under this)
+      <input id="a-reorder" type="number" min="0" step="0.001" value="0">
+    </label>
+    <label>Unit cost in ₱ for one unit (use 0 if not known)
+      <input id="a-cost" type="number" min="0" step="0.01" value="0">
+    </label>
+    <button type="submit">Add ingredient</button>
+  </form>
+
+  <h2>Allergens</h2>
+  <ul id="allergens"></ul>
+  <form id="allergen-form">
+    <input id="al-name" placeholder="New allergen, e.g. Sesame" maxlength="50" required>
+    <button type="submit">Add allergen</button>
+  </form>
+
+  <h2>Ingredient list</h2>
+  <p>Stock is the sum of every stock movement. Low means at or under the reorder level.</p>
+  <div id="list"></div>
+
+  <div id="log-box"></div>
+
+  <script>
+    const msg = document.getElementById('message');
+    let me = null;
+    let ingredients = [];
+    let allergens = [];
+
+    const el = (tag, text) => {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    function add(box, tag, text) {
+      const node = el(tag, text);
+      box.appendChild(node);
+      return node;
+    }
+    function send(method, url, body) {
+      return fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      }).then(async r => ({ ok: r.ok, data: await r.json() }));
+    }
+    function unitSelect(value) {
+      const s = el('select');
+      ['g', 'kg', 'ml', 'l', 'pc'].forEach(u => {
+        const o = el('option', u);
+        o.value = u;
+        s.appendChild(o);
+      });
+      s.value = value;
+      return s;
+    }
+    function amount(value) {
+      return Number(Number(value).toFixed(3));
+    }
+    // Money in pesos, always 2 decimals.
+    function money(value) {
+      const n = Number(value || 0);
+      return (n < 0 ? '-₱' : '₱') + Math.abs(n).toFixed(2);
+    }
+
+    // ------------------------------------------------------------------
+    function drawAllergens() {
+      const ul = document.getElementById('allergens');
+      ul.textContent = '';
+      if (allergens.length === 0) {
+        ul.appendChild(el('li', 'No allergens yet.'));
+        return;
+      }
+      allergens.forEach(a => ul.appendChild(el('li', a.name)));
+    }
+
+    function drawList() {
+      const box = document.getElementById('list');
+      box.textContent = '';
+      if (ingredients.length === 0) {
+        box.appendChild(el('p', 'No ingredients yet.'));
+        return;
+      }
+
+      ingredients.forEach(i => {
+        const section = el('section');
+        add(section, 'h3', i.name + (i.is_active ? '' : ' · inactive'));
+
+        const stockLine = add(section, 'p',
+          'Stock: ' + i.stock + ' ' + i.unit +
+          ' · reorder at ' + Number(i.reorder_level) + ' ' + i.unit +
+          ' · cost ' + money(i.unit_cost) + ' per ' + i.unit);
+        if (i.low) {
+          const mark = add(stockLine, 'strong', ' · REORDER NOW');
+          mark.style.marginLeft = '.25rem';
+        }
+
+        // What this ingredient contains or may contain
+        const all = el('p');
+        all.append('Allergens: ');
+        if (i.allergens.length === 0) {
+          all.append('none set.');
+        } else {
+          i.allergens.forEach(a => {
+            const chip = el('button',
+              a.name + ' (' + (a.kind === 'contains' ? 'contains' : 'may contain') + ') ×');
+            chip.type = 'button';
+            chip.addEventListener('click', async () => {
+              const r = await send('DELETE',
+                '/api/ingredients/' + i.ingredient_id + '/allergens/' + a.allergen_id);
+              msg.textContent = r.data.message || r.data.error;
+              if (r.ok) loadAll();
+            });
+            all.append(chip, ' ');
+          });
+        }
+        section.appendChild(all);
+
+        // Set one allergen
+        if (allergens.length > 0) {
+          const alForm = el('form');
+          const alSelect = el('select');
+          allergens.forEach(a => {
+            const o = el('option', a.name);
+            o.value = a.allergen_id;
+            alSelect.appendChild(o);
+          });
+          const kind = el('select');
+          [['contains', 'contains'], ['may_contain', 'may contain']].forEach(([v, t]) => {
+            const o = el('option', t);
+            o.value = v;
+            kind.appendChild(o);
+          });
+          const setBtn = el('button', 'Set allergen');
+          setBtn.type = 'submit';
+          alForm.append(alSelect, kind, setBtn);
+          alForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const r = await send('POST',
+              '/api/ingredients/' + i.ingredient_id + '/allergens',
+              { allergen_id: Number(alSelect.value), kind: kind.value });
+            msg.textContent = r.data.message || r.data.error;
+            if (r.ok) loadAll();
+          });
+          section.appendChild(alForm);
+        }
+
+        // Edit name, unit, reorder level and unit cost
+        const edit = el('form');
+        const name = el('input');
+        name.value = i.name;
+        name.maxLength = 100;
+        name.setAttribute('aria-label', 'Name of ' + i.name);
+        const unit = unitSelect(i.unit);
+        const reorder = el('input');
+        reorder.type = 'number';
+        reorder.min = '0';
+        reorder.step = '0.001';
+        reorder.value = Number(i.reorder_level);
+        reorder.setAttribute('aria-label', 'Reorder level of ' + i.name);
+        const cost = el('input');
+        cost.type = 'number';
+        cost.min = '0';
+        cost.step = '0.01';
+        cost.value = Number(i.unit_cost).toFixed(2);
+        cost.setAttribute('aria-label', 'Unit cost of ' + i.name + ' in pesos');
+        const save = el('button', 'Save');
+        save.type = 'submit';
+        edit.append(name, unit, reorder, cost, save);
+        edit.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const r = await send('PATCH', '/api/ingredients/' + i.ingredient_id, {
+            name: name.value,
+            unit: unit.value,
+            reorder_level: Number(reorder.value),
+            unit_cost: Number(cost.value)
+          });
+          msg.textContent = r.data.message || r.data.error;
+          if (r.ok) loadAll();
+        });
+        section.appendChild(edit);
+
+        // Never deleted: only switched off
+        const toggle = el('button', i.is_active ? 'Set inactive' : 'Set active');
+        toggle.type = 'button';
+        toggle.addEventListener('click', async () => {
+          const r = await send('PATCH', '/api/ingredients/' + i.ingredient_id,
+            { is_active: !i.is_active });
+          msg.textContent = r.data.message || r.data.error;
+          if (r.ok) loadAll();
+        });
+
+        const log = el('button', 'Show stock log');
+        log.type = 'button';
+        log.addEventListener('click', () => showLog(i.ingredient_id));
+        section.append(toggle, ' ', log);
+
+        box.appendChild(section);
+      });
+    }
+
+    // ------------------------------------------------------------------
+    // One ingredient's stock log, with the movement form
+    // ------------------------------------------------------------------
+    async function showLog(id) {
+      const res = await fetch('/api/ingredients/' + id + '/stock');
+      const data = await res.json();
+      const box = document.getElementById('log-box');
+      box.textContent = '';
+
+      if (!res.ok) {
+        box.textContent = data.error || 'Could not load the stock log.';
+        return;
+      }
+
+      add(box, 'h2', 'Stock log · ' + data.name);
+      add(box, 'p', 'Current stock: ' + data.stock + ' ' + data.unit +
+        (data.low ? ' · at or under the reorder level' : ''));
+
+      if (data.movements.length === 0) {
+        add(box, 'p', 'No movements yet.');
+      } else {
+        const ul = el('ul');
+        data.movements.forEach(m => {
+          ul.appendChild(el('li',
+            (Number(m.quantity_change) > 0 ? '+' : '') + m.quantity_change + ' ' + data.unit +
+            ' · ' + m.reason +
+            (m.order_id ? ' · order #' + m.order_id : '') +
+            ' · ' + new Date(m.created_at).toLocaleString() +
+            ' · by ' + (m.logged_by_name || 'unknown') +
+            (m.note ? ' — "' + m.note + '"' : '')));
+        });
+        box.appendChild(ul);
+      }
+
+      add(box, 'h3', 'Record a movement');
+      add(box, 'p', 'Order use is not recorded here. Draw it from the order screen.');
+
+      const form = el('form');
+      const reason = el('select');
+      [['restock', 'Restock (add stock)'], ['waste', 'Waste (lose stock)'],
+        ['adjustment', 'Adjustment (correction)']].forEach(([v, t]) => {
+        const o = el('option', t);
+        o.value = v;
+        reason.appendChild(o);
+      });
+
+      const change = el('input');
+      change.type = 'number';
+      change.step = '0.001';
+      change.placeholder = 'Quantity change, e.g. -2.5';
+      change.required = true;
+      change.setAttribute('aria-label', 'Quantity change');
+
+      const note = el('input');
+      note.placeholder = 'Note (optional)';
+      note.maxLength = 255;
+
+      const btn = el('button', 'Save movement');
+      btn.type = 'submit';
+      form.append(reason, change, note, btn);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const r = await send('POST', '/api/ingredients/' + id + '/stock', {
+          reason: reason.value,
+          quantity_change: Number(change.value),
+          note: note.value
+        });
+        msg.textContent = r.data.message || r.data.error;
+        if (r.ok) {
+          loadAll();
+          showLog(id);
+        }
+      });
+      box.appendChild(form);
+    }
+
+    // ------------------------------------------------------------------
+    async function loadAll() {
+      const [resI, resA] = await Promise.all([
+        fetch('/api/ingredients'), fetch('/api/allergens')
+      ]);
+      const dataI = await resI.json();
+      const dataA = await resA.json();
+
+      if (!resI.ok) {
+        msg.textContent = dataI.error || 'Could not load the ingredients.';
+        return;
+      }
+      if (!resA.ok) {
+        msg.textContent = dataA.error || 'Could not load the allergens.';
+        return;
+      }
+      ingredients = dataI;
+      allergens = dataA;
+      drawAllergens();
+      drawList();
+    }
+
+    document.getElementById('add-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const r = await send('POST', '/api/ingredients', {
+        name: document.getElementById('a-name').value,
+        unit: document.getElementById('a-unit').value,
+        reorder_level: Number(document.getElementById('a-reorder').value),
+        unit_cost: Number(document.getElementById('a-cost').value)
+      });
+      msg.textContent = r.data.message || r.data.error;
+      if (r.ok) {
+        e.target.reset();
+        document.getElementById('a-reorder').value = '0';
+        document.getElementById('a-cost').value = '0';
+        loadAll();
+      }
+    });
+
+    document.getElementById('allergen-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const r = await send('POST', '/api/allergens',
+        { name: document.getElementById('al-name').value });
+      msg.textContent = r.data.message || r.data.error;
+      if (r.ok) {
+        e.target.reset();
+        loadAll();
+      }
+    });
+
+    (async () => {
+      me = await window.mePromise;
+      if (!me) return;
+      if (me.role === 'customer') {
+        document.querySelector('h1').textContent = 'Ingredients is for staff accounts';
+        msg.textContent = 'Ask the shop if you want to know what is in a dessert.';
+        document.querySelectorAll('h2, form, #list, #allergens, #log-box')
+          .forEach(n => { n.hidden = true; });
+        return;
+      }
+      loadAll();
+    })();
+  </script>
+</body>
+</html>

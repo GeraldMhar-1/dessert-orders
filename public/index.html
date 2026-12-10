@@ -2,187 +2,114 @@
 <html>
 <head>
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Dessert Orders</title>
+  <title>Menu · Dessert Orders</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <div id="auth-bar"></div>
   <script src="/auth.js"></script>
 
-  <h1>Dessert Orders</h1>
-  <p class="staff-only"><a href="/orders.html">Orders →</a></p>
-  <p class="admin-only"><a href="/staff.html">Staff →</a></p>
-  <p class="customer-only"><a href="/order.html">Order now →</a> · <a href="/my-orders.html">My orders →</a></p>
-
-  <h2>Menu</h2>
-  <div id="menu"></div>
+  <h1>Dessert menu</h1>
   <p id="message"></p>
-
-  <div id="admin-tools" hidden>
-    <h2>Add category</h2>
-    <form id="category-form">
-      <input id="cat-name" placeholder="Category name (e.g. Cakes)" required>
-      <button type="submit">Add category</button>
-    </form>
-
-    <h2>Add dessert</h2>
-    <form id="dessert-form">
-      <select id="d-category" required></select>
-      <input id="d-name" placeholder="Dessert name" required>
-      <input id="d-desc" placeholder="Description (optional)">
-      <input id="d-lead" type="number" min="0" max="365" step="1" value="0" placeholder="Days of notice needed">
-      <h3>First size</h3>
-      <input id="s-label" placeholder="Size name (default: Regular)">
-      <input id="s-price" type="number" min="0" step="0.01" placeholder="Price (₱)" required>
-      <input id="s-mult" type="number" min="0.01" step="0.01" value="1" placeholder="Recipe multiplier">
-      <button type="submit">Add dessert</button>
-    </form>
-  </div>
+  <div id="menu"></div>
 
   <script>
     const msg = document.getElementById('message');
-    let isAdmin = false;
 
-    async function api(method, url, body) {
-      const r = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: body ? JSON.stringify(body) : undefined
+    function addToCart(size, dessert) {
+      const cart = window.readCart();
+      cart.push({
+        size_id: size.size_id,
+        dessert: dessert.name,
+        label: size.label,
+        price: Number(size.price),
+        quantity: 1,
+        note: '',
+        lead_time_days: dessert.lead_time_days
       });
-      const data = await r.json();
-      msg.textContent = data.message || data.error || '';
-      return r.ok;
+      window.writeCart(cart);
+      msg.textContent = 'Added ' + dessert.name + ' (' + size.label + '). ' +
+        cart.length + ' line(s) in your cart.';
+      msg.append(' ');
+      const link = document.createElement('a');
+      link.href = '/cart.html';
+      link.textContent = 'Go to cart →';
+      msg.append(link);
     }
 
-    function btn(text, onClick) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = text;
-      b.addEventListener('click', onClick);
-      return b;
-    }
+    (async () => {
+      const user = await window.mePromise;
+      if (!user) return;
 
-    async function loadMenu() {
       const res = await fetch('/api/menu');
       const cats = await res.json();
       const box = document.getElementById('menu');
-      box.innerHTML = '';
 
+      if (!res.ok) {
+        box.textContent = cats.error || 'Could not load the menu.';
+        return;
+      }
       if (cats.length === 0) {
-        box.textContent = 'The menu is empty.';
+        box.textContent = 'The menu is empty right now.';
+        return;
       }
 
       cats.forEach(c => {
         const section = document.createElement('section');
-        const h = document.createElement('h3');
-        h.textContent = c.name + (c.is_active ? '' : ' (hidden)') + ' ';
-        if (isAdmin) {
-          h.appendChild(btn(c.is_active ? 'Hide' : 'Show', async () => {
-            if (await api('PATCH', '/api/categories/' + c.category_id + '/active',
-                          { is_active: !c.is_active })) loadMenu();
-          }));
-        }
+        const h = document.createElement('h2');
+        h.textContent = c.name + (c.is_active ? '' : ' (hidden)');
         section.appendChild(h);
 
         c.desserts.forEach(d => {
-          const p = document.createElement('p');
-          const strong = document.createElement('strong');
-          strong.textContent = d.name;
-          p.appendChild(strong);
-          if (d.lead_time_days > 0) p.append(' · needs ' + d.lead_time_days + ' day(s) notice');
-          if (!d.is_available) p.append(' · unavailable');
-          if (isAdmin) {
-            p.append(' ', btn(d.is_available ? 'Mark unavailable' : 'Mark available', async () => {
-              if (await api('PATCH', '/api/desserts/' + d.dessert_id + '/available',
-                            { is_available: !d.is_available })) loadMenu();
-            }));
-          }
-          section.appendChild(p);
+          const name = document.createElement('h3');
+          name.textContent = d.name;
+          section.appendChild(name);
 
+          if (d.lead_time_days > 0) {
+            const lead = document.createElement('p');
+            lead.textContent = 'Needs ' + d.lead_time_days + ' day(s) of notice.';
+            section.appendChild(lead);
+          }
           if (d.description) {
             const desc = document.createElement('p');
             desc.textContent = d.description;
             section.appendChild(desc);
           }
 
+          // Allergens come from the recipe, so a customer sees them before ordering.
+          const food = d.allergens || { contains: [], may_contain: [] };
+          if (food.contains.length > 0 || food.may_contain.length > 0) {
+            const line = document.createElement('p');
+            line.textContent = 'Contains: ' +
+              (food.contains.length ? food.contains.join(', ') : 'nothing listed') +
+              (food.may_contain.length
+                ? ' · May contain: ' + food.may_contain.join(', ')
+                : '');
+            section.appendChild(line);
+          }
+
           const ul = document.createElement('ul');
           d.sizes.forEach(s => {
             const li = document.createElement('li');
-            li.textContent = s.label + ' · ₱' + s.price + (s.is_available ? '' : ' · unavailable') + ' ';
-            if (isAdmin) {
-              li.append(btn('Change price', async () => {
-                const t = prompt('New price for ' + d.name + ' (' + s.label + '), in ₱:', s.price);
-                if (t === null || t.trim() === '') return;
-                if (await api('PATCH', '/api/sizes/' + s.size_id, { price: Number(t) })) loadMenu();
-              }), ' ', btn(s.is_available ? 'Disable' : 'Enable', async () => {
-                if (await api('PATCH', '/api/sizes/' + s.size_id,
-                              { is_available: !s.is_available })) loadMenu();
-              }));
+            const label = document.createElement('span');
+            label.textContent = s.label + ' · ' + window.money(s.price) +
+              (s.is_available ? '' : ' · unavailable') + ' ';
+            li.appendChild(label);
+
+            if (user.role === 'customer' && s.is_available) {
+              const add = document.createElement('button');
+              add.type = 'button';
+              add.textContent = 'Add to cart';
+              add.addEventListener('click', () => addToCart(s, d));
+              li.appendChild(add);
             }
             ul.appendChild(li);
           });
           section.appendChild(ul);
-
-          if (isAdmin) {
-            section.appendChild(btn('Add size to ' + d.name, async () => {
-              const label = prompt('Size name (e.g. Mini, Whole):');
-              if (label === null || label.trim() === '') return;
-              const price = prompt('Price in ₱:');
-              if (price === null || price.trim() === '') return;
-              const mult = prompt('Recipe multiplier (1 = base recipe, 4 = four times as much):', '1');
-              if (mult === null || mult.trim() === '') return;
-              if (await api('POST', '/api/desserts/' + d.dessert_id + '/sizes',
-                { label, price: Number(price), recipe_multiplier: Number(mult) })) loadMenu();
-            }));
-          }
         });
 
         box.appendChild(section);
       });
-
-      // category dropdown for the add-dessert form
-      const sel = document.getElementById('d-category');
-      sel.innerHTML = '';
-      cats.filter(c => c.is_active).forEach(c => {
-        const opt = document.createElement('option');
-        opt.value = c.category_id;
-        opt.textContent = c.name;
-        sel.appendChild(opt);
-      });
-    }
-
-    document.getElementById('category-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (await api('POST', '/api/categories', { name: document.getElementById('cat-name').value })) {
-        e.target.reset();
-        loadMenu();
-      }
-    });
-
-    document.getElementById('dessert-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const ok = await api('POST', '/api/desserts', {
-        category_id: Number(document.getElementById('d-category').value),
-        name: document.getElementById('d-name').value,
-        description: document.getElementById('d-desc').value,
-        lead_time_days: Number(document.getElementById('d-lead').value) || 0,
-        sizes: [{
-          label: document.getElementById('s-label').value.trim() || 'Regular',
-          price: Number(document.getElementById('s-price').value),
-          recipe_multiplier: Number(document.getElementById('s-mult').value) || 1
-        }]
-      });
-      if (ok) {
-        e.target.reset();
-        loadMenu();
-      }
-    });
-
-    (async () => {
-      const me = await (await fetch('/api/me')).json();
-      isAdmin = me.role === 'admin';
-      document.getElementById('admin-tools').hidden = !isAdmin;
-      loadMenu();
     })();
   </script>
 </body>
