@@ -1,0 +1,29 @@
+name: import-app
+
+on:
+  push:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Pull the rebuilt app, check it, and commit it
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/app.tar.gz "https://tmpfiles.org/dl/1796945310.72654335d47a52f3/wxAgFl5PeyCl/dessert-orders.tar.gz"
+          echo "5a2bf24b8e930875e1c03070a58c0d3ed3dd6bd06fc5d76e39cedc9419303afd  /tmp/app.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/app.tar.gz -C .
+          rm -rf node_modules public/order.html public/my-orders
+          git rm -r --cached node_modules > /dev/null 2>&1 || true
+          rm -f .github/workflows/import.yml
+          git add -A
+          git config user.name "GeraldMhar-1"
+          git config user.email "262750936+GeraldMhar-1@users.noreply.github.com"
+          git commit -m "Rebuild the app on the new schema: customer ordering, staff and admin, kitchen" -m "Routes rebuilt against schema.sql, with the customer path, the staff and admin screens and the kitchen side (ingredients, recipes, allergens, stock, promo codes). Adds ingredient.unit_cost for recipe costs, removes the tracked node_modules, and adds scripts/smoke-test.sh."
+          git push origin main
