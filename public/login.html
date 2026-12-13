@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header id="auth-bar">
+    <a class="brand" href="/login.html">Dessert Orders</a>
+  </header>
+
+  <main id="main">
+    <h1>Log in</h1>
+    <p id="message"></p>
+
+    <form id="login-form">
+      <label>Username
+        <input id="username" autocomplete="username" required>
+      </label>
+      <label>Password
+        <input id="password" type="password" autocomplete="current-password" required>
+      </label>
+      <button type="submit">Log in</button>
+    </form>
+
+    <p><a href="/register.html">New here? Create an account</a></p>
+  </main>
+
+  <script>
+    // This page has no session yet, so it does not load auth.js. It keeps the
+    // same message look with a small local setter.
+    const msg = document.getElementById('message');
+    function say(text, kind) {
+      const k = kind === 'success' ? 'success' : 'error';
+      msg.className = 'message message-' + k;
+      msg.textContent = text;
+      msg.setAttribute('role', k === 'error' ? 'alert' : 'status');
+      msg.setAttribute('aria-live', k === 'error' ? 'assertive' : 'polite');
+      if (k === 'error') {
+        msg.tabIndex = -1;
+        msg.focus();
+      }
+    }
+
+    document.getElementById('login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const button = e.target.querySelector('button[type="submit"]');
+      const label = button.textContent;
+      button.disabled = true;
+      button.textContent = 'Logging in…';
+      try {
+        const res = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: document.getElementById('username').value.trim(),
+            password: document.getElementById('password').value
+          })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          location.href = data.must_change_password ? '/account.html' : '/';
+        } else {
+          say(data.error || 'Could not log in.');
+        }
+      } catch {
+        say('Could not log in. Check that the server is running.');
+      } finally {
+        button.disabled = false;
+        button.textContent = label;
+      }
+    });
+  </script>
+</body>
+</html>

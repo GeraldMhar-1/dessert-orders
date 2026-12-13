@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Staff · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header id="auth-bar"></header>
+  <script src="/auth.js"></script>
+
+  <main id="main">
+    <h1>Staff accounts</h1>
+    <p id="message"></p>
+
+    <ul id="list" class="list"></ul>
+
+    <h2>Add a person</h2>
+    <p>A login is optional. A new login gets the staff role and must change its
+      password at the first login.</p>
+
+    <form id="staff-form">
+      <label>First name
+        <input id="s-first" maxlength="50" required>
+      </label>
+      <label>Last name
+        <input id="s-last" maxlength="50" required>
+      </label>
+      <label>Middle initial
+        <input id="s-mi" maxlength="1">
+      </label>
+      <label>Phone
+        <input id="s-phone" required>
+      </label>
+      <label>Job title
+        <input id="s-job" maxlength="50" required>
+      </label>
+      <label>Hire date
+        <input id="s-hire" type="date">
+      </label>
+      <label>Username (leave empty for no login)
+        <input id="s-username">
+      </label>
+      <label>Temporary password (8 or more)
+        <input id="s-password" type="password">
+      </label>
+      <button type="submit">Add employee</button>
+    </form>
+  </main>
+
+  <script>
+    const el = (tag, text) => {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    function send(method, url, body) {
+      return fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      }).then(async r => ({ ok: r.ok, data: await r.json() }));
+    }
+
+    async function loadStaff() {
+      const list = document.getElementById('list');
+      window.showLoading(list);
+
+      let res, rows;
+      try {
+        res = await fetch('/api/staff');
+        rows = await res.json();
+      } catch {
+        window.showLoadError(list);
+        return;
+      }
+      list.textContent = '';
+
+      if (!res.ok) {
+        window.showLoadError(list);
+        window.showMessage(rows.error || 'Could not load the staff list.', 'error');
+        return;
+      }
+      if (rows.length === 0) {
+        const li = el('li', 'No staff yet. Add the first person below.');
+        li.className = 'empty';
+        list.appendChild(li);
+        return;
+      }
+
+      rows.forEach(e => {
+        const li = el('li');
+
+        const line = el('p', e.name + ' · ' + e.job_title +
+          ' · ' + e.phone +
+          ' · ' + (e.username ? e.username + ' (' + e.role + ')' : 'no login') +
+          ' · ' + (e.is_active ? 'active' : 'disabled'));
+        li.appendChild(line);
+
+        // An admin account is never disabled from this page.
+        if (e.role !== 'admin') {
+          const toggle = el('button', e.is_active ? 'Disable' : 'Enable');
+          toggle.type = 'button';
+          toggle.className = e.is_active ? 'btn-danger' : 'btn-quiet';
+          toggle.addEventListener('click', async () => {
+            await window.withBusy(toggle, e.is_active ? 'Disabling…' : 'Enabling…',
+              async () => {
+                const r = await send('PATCH', '/api/staff/' + e.employee_id,
+                  { is_active: !e.is_active });
+                if (r.ok) {
+                  window.showMessage(r.data.message || 'Saved.', 'success');
+                  loadStaff();
+                } else {
+                  window.showMessage(r.data.error || 'Could not save.', 'error');
+                }
+              });
+          });
+          li.append(toggle, ' ');
+        }
+
+        // A person who worked here before the app can get a login later. The
+        // employee row stays the same, so a promotion keeps the history.
+        if (!e.user_id) {
+          const login = el('button', 'Give this person a login');
+          login.type = 'button';
+          login.className = 'btn-quiet';
+          login.addEventListener('click', async () => {
+            const username = prompt('Username for ' + e.name + ' (3-50 characters)');
+            if (!username) return;
+            const password = prompt('Temporary password for ' + e.name +
+              ' (at least 8 characters)');
+            if (!password) return;
+            await window.withBusy(login, 'Adding…', async () => {
+              const r = await send('POST', '/api/staff/' + e.employee_id + '/login',
+                { username, password });
+              if (r.ok) {
+                window.showMessage(r.data.message || 'Login added.', 'success');
+                loadStaff();
+              } else {
+                window.showMessage(r.data.error || 'Could not add the login.', 'error');
+              }
+            });
+          });
+          li.append(login, ' ');
+        }
+
+        if (e.user_id) {
+          const pw = el('button', 'Set temporary password');
+          pw.type = 'button';
+          pw.className = 'btn-quiet';
+          pw.addEventListener('click', async () => {
+            const value = prompt('New temporary password for ' + e.name +
+              ' (at least 8 characters)');
+            if (!value) return;
+            await window.withBusy(pw, 'Saving…', async () => {
+              const r = await send('POST', '/api/staff/' + e.employee_id + '/password',
+                { password: value });
+              if (r.ok) {
+                window.showMessage(r.data.message || 'Password set.', 'success');
+              } else {
+                window.showMessage(r.data.error || 'Could not set the password.', 'error');
+              }
+            });
+          });
+          li.appendChild(pw);
+        }
+
+        list.appendChild(li);
+      });
+    }
+
+    document.getElementById('staff-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const button = e.target.querySelector('button[type="submit"]');
+      await window.withBusy(button, 'Adding…', async () => {
+        const r = await send('POST', '/api/staff', {
+          first_name: document.getElementById('s-first').value,
+          last_name: document.getElementById('s-last').value,
+          middle_initial: document.getElementById('s-mi').value,
+          phone: document.getElementById('s-phone').value,
+          job_title: document.getElementById('s-job').value,
+          hire_date: document.getElementById('s-hire').value,
+          username: document.getElementById('s-username').value,
+          password: document.getElementById('s-password').value
+        });
+        if (r.ok) {
+          window.showMessage(r.data.message || 'Employee added.', 'success');
+          e.target.reset();
+          loadStaff();
+        } else {
+          window.showMessage(r.data.error || 'Could not add the employee.', 'error');
+        }
+      });
+    });
+
+    (async () => {
+      const first = loadStaff();
+      const me = await window.mePromise;
+      if (!me) return;
+      if (me.role !== 'admin') {
+        document.querySelector('h1').textContent = 'Staff is for admin accounts';
+        window.showMessage('Ask an admin to change staff accounts.', 'info');
+        document.querySelectorAll('form, #list, h2').forEach(n => { n.hidden = true; });
+        return;
+      }
+      await first;
+    })();
+  </script>
+</body>
+</html>

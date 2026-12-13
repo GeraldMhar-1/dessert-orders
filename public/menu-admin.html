@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Menu admin · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header id="auth-bar"></header>
+  <script src="/auth.js"></script>
+
+  <main id="main">
+  <div class="page-head">
+    <h1>Menu admin</h1>
+    <p>The menu is what the customer sees. Categories group it, desserts fill
+      it, and a dessert goes on the menu only with a confirmed allergen list.</p>
+  </div>
+  <p id="message"></p>
+
+  <nav class="quick-nav" aria-label="On this page">
+    <a href="#categories-section">Categories</a>
+    <a href="#desserts-section">Desserts</a>
+    <a href="#new-dessert">New dessert</a>
+  </nav>
+
+  <section class="section" id="categories-section" aria-labelledby="categories-title">
+  <div class="section-head">
+    <h2 id="categories-title">Categories</h2>
+    <p class="hint">A hidden category keeps its desserts out of the customer's menu.</p>
+  </div>
+  <ul id="categories"></ul>
+
+  <form id="category-form">
+    <strong>New category</strong>
+    <input id="cat-name" placeholder="Category name" maxlength="50" required>
+    <button type="submit">Add category</button>
+  </form>
+
+  </section>
+
+  <section class="section" id="desserts-section" aria-labelledby="desserts-title">
+  <div class="section-head">
+    <h2 id="desserts-title">Desserts</h2>
+    <p class="hint">One card for each dessert: its allergen list, its state, and
+      the price of each size.</p>
+  </div>
+  <div id="desserts"></div>
+
+  <form id="dessert-form" class="panel" aria-labelledby="new-dessert">
+    <h2 id="new-dessert">New dessert</h2>
+    <label>Category
+      <select id="d-category" required></select>
+    </label>
+    <input id="d-name" placeholder="Dessert name" maxlength="100" required>
+    <input id="d-description" placeholder="Description (optional)" maxlength="500">
+    <label>Days of notice
+      <input id="d-lead" type="number" min="0" step="1" value="0">
+    </label>
+    <div id="size-rows"></div>
+    <button type="button" id="add-size-row">Add another size</button>
+    <button type="submit">Add dessert</button>
+  </form>
+  </section>
+
+  <script>
+    const msg = document.getElementById('message');
+    let me = null;
+    let menu = [];
+
+    const el = (tag, text) => {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    function add(box, tag, text) {
+      const node = el(tag, text);
+      box.appendChild(node);
+      return node;
+    }
+    function send(method, url, body) {
+      return fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      }).then(async r => ({ ok: r.ok, data: await r.json() }));
+    }
+
+    function sizeRow(label, price, mult) {
+      const row = el('div');
+      row.className = 'size-row';
+      const l = el('input');
+      l.placeholder = 'Size label, e.g. Whole';
+      l.maxLength = 30;
+      l.value = label || '';
+      l.required = true;
+      const p = el('input');
+      p.type = 'number';
+      p.min = '0';
+      p.step = '0.01';
+      p.placeholder = 'Price';
+      p.value = price === undefined ? '' : price;
+      p.required = true;
+      const m = el('input');
+      m.type = 'number';
+      m.min = '0.01';
+      m.step = '0.01';
+      m.placeholder = 'Recipe multiplier';
+      m.value = mult === undefined ? '1' : mult;
+      row.append(l, p, m);
+      return row;
+    }
+
+    function clearSizes() {
+      const box = document.getElementById('size-rows');
+      box.textContent = '';
+      box.appendChild(sizeRow());
+    }
+
+    // ------------------------------------------------------------------
+    // Drawing the menu
+    // ------------------------------------------------------------------
+    function drawCategories() {
+      const list = document.getElementById('categories');
+      list.textContent = '';
+      if (menu.length === 0) {
+        list.appendChild(el('li', 'No categories yet.'));
+      }
+      menu.forEach(c => {
+        const li = el('li');
+        li.textContent = c.name + (c.is_active ? ' · shown' : ' · hidden') + ' ';
+        const toggle = el('button', c.is_active ? 'Hide' : 'Show');
+        toggle.type = 'button';
+        toggle.addEventListener('click', async () => {
+          await window.withBusy(toggle, 'Saving…', async () => {
+            const r = await send('PATCH', '/api/categories/' + c.category_id,
+              { is_active: !c.is_active });
+            if (r.ok) {
+              window.showMessage(r.data.message || 'Saved.', 'success');
+              loadMenu();
+            } else {
+              window.showMessage(r.data.error || 'Could not save.', 'error');
+            }
+          });
+        });
+        li.appendChild(toggle);
+        list.appendChild(li);
+      });
+
+      const select = document.getElementById('d-category');
+      select.textContent = '';
+      menu.forEach(c => {
+        const opt = el('option', c.name);
+        opt.value = c.category_id;
+        select.appendChild(opt);
+      });
+    }
+
+    function drawDesserts() {
+      const box = document.getElementById('desserts');
+      box.textContent = '';
+      const all = menu.flatMap(c => c.desserts.map(d => ({ ...d, category: c.name })));
+      if (all.length === 0) {
+        const p = el('p', 'No desserts yet. Add the first one below.');
+        p.className = 'empty';
+        box.appendChild(p);
+        return;
+      }
+
+      all.forEach(d => {
+        const section = el('section');
+        section.className = 'card';
+        add(section, 'h3', d.name + ' · ' + d.category +
+          (d.lead_time_days > 0 ? ' · ' + d.lead_time_days + (Number(d.lead_time_days) === 1 ? ' day notice' : ' days notice') : '') +
+          (d.is_available ? ' · on the menu' : ' · off the menu'));
+        if (d.description) add(section, 'p', d.description);
+
+        // The allergen list is what the owner confirms, so show it plainly.
+        const food = d.allergens || { contains: [], may_contain: [] };
+        const names = food.contains.map(a => a + ' (contains)')
+          .concat(food.may_contain.map(a => a + ' (may contain)'));
+        add(section, 'p', 'Allergens now: ' +
+          (names.length ? names.join(', ') : 'none recorded'));
+
+        add(section, 'p', d.allergen_confirmed
+          ? 'Confirmed by ' + (d.allergen_checked_by || 'an account') +
+            ' on ' + (d.allergen_checked_at || '')
+          : 'Not confirmed');
+
+        const check = el('button', 'Allergens are correct');
+        check.type = 'button';
+        check.addEventListener('click', async () => {
+          const ok = await window.confirmAction({
+            title: 'Confirm the allergen list',
+            body: 'Confirm that the allergen list for ' + d.name +
+              ' is right. Customers will see it.',
+            ok: 'Yes, it is right'
+          });
+          if (!ok) return;
+          await window.withBusy(check, 'Saving…', async () => {
+            const r = await send('POST', '/api/desserts/' + d.dessert_id + '/allergen-check');
+            if (r.ok) {
+              window.showMessage(r.data.message || 'Allergen list confirmed.', 'success');
+              loadMenu();
+            } else {
+              window.showMessage(r.data.error || 'Could not confirm the allergens.', 'error');
+            }
+          });
+        });
+
+        const onMenu = el('button', d.is_available
+          ? 'Take off the menu'
+          : 'Put on the menu');
+        onMenu.type = 'button';
+        onMenu.className = 'btn-quiet';
+        onMenu.addEventListener('click', async () => {
+          await window.withBusy(onMenu, 'Saving…', async () => {
+            const r = await send('PUT', '/api/desserts/' + d.dessert_id,
+              { is_available: !d.is_available });
+            if (r.ok) {
+              window.showMessage(r.data.message || 'Saved.', 'success');
+              loadMenu();
+            } else {
+              window.showMessage(r.data.error || 'Could not save.', 'error');
+            }
+          });
+        });
+        section.append(check, ' ', onMenu);
+
+        const ul = el('ul');
+        d.sizes.forEach(s => {
+          const li = el('li');
+          const price = el('input');
+          price.type = 'number';
+          price.min = '0';
+          price.step = '0.01';
+          price.value = Number(s.price).toFixed(2);
+          price.setAttribute('aria-label', 'Price of ' + d.name + ' ' + s.label);
+
+          const save = el('button', 'Save price');
+          save.type = 'button';
+          save.className = 'btn-quiet';
+          save.addEventListener('click', async () => {
+            await window.withBusy(save, 'Saving…', async () => {
+              const r = await send('PATCH', '/api/sizes/' + s.size_id,
+                { price: Number(price.value) });
+              if (r.ok) {
+                window.showMessage(r.data.message || 'Saved.', 'success');
+                loadMenu();
+              } else {
+                window.showMessage(r.data.error || 'Could not save.', 'error');
+              }
+            });
+          });
+
+          const avail = el('button', s.is_available ? 'Make unavailable' : 'Make available');
+          avail.type = 'button';
+          avail.className = s.is_available ? 'btn-danger' : 'btn-quiet';
+          avail.addEventListener('click', async () => {
+            await window.withBusy(avail, 'Saving…', async () => {
+              const r = await send('PATCH', '/api/sizes/' + s.size_id,
+                { is_available: !s.is_available });
+              if (r.ok) {
+                window.showMessage(r.data.message || 'Saved.', 'success');
+                loadMenu();
+              } else {
+                window.showMessage(r.data.error || 'Could not save.', 'error');
+              }
+            });
+          });
+
+          li.append(s.label + ' · ', price, save, avail);
+          ul.appendChild(li);
+        });
+        section.appendChild(ul);
+
+        // One more size for this dessert
+        const form = el('form');
+        const l = el('input');
+        l.placeholder = 'New size label';
+        l.maxLength = 30;
+        l.required = true;
+        const p = el('input');
+        p.type = 'number';
+        p.min = '0';
+        p.step = '0.01';
+        p.placeholder = 'Price';
+        p.required = true;
+        const m = el('input');
+        m.type = 'number';
+        m.min = '0.01';
+        m.step = '0.01';
+        m.placeholder = 'Recipe multiplier';
+        m.value = '1';
+        const b = el('button', 'Add size');
+        b.type = 'submit';
+        form.append(l, p, m, b);
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          await window.withBusy(b, 'Adding…', async () => {
+            const r = await send('POST', '/api/desserts/' + d.dessert_id + '/sizes', {
+              label: l.value,
+              price: Number(p.value),
+              recipe_multiplier: Number(m.value)
+            });
+            if (r.ok) {
+              window.showMessage(r.data.message || 'Size added.', 'success');
+              loadMenu();
+            } else {
+              window.showMessage(r.data.error || 'Could not add the size.', 'error');
+            }
+          });
+        });
+        section.appendChild(form);
+        box.appendChild(section);
+      });
+    }
+
+    async function loadMenu() {
+      const box = document.getElementById('desserts');
+      window.showLoading(box);
+
+      let res, cats;
+      try {
+        res = await fetch('/api/menu');
+        cats = await res.json();
+      } catch {
+        window.showLoadError(box);
+        return;
+      }
+      if (!res.ok) {
+        window.showLoadError(box);
+        window.showMessage(cats.error || 'Could not load the menu.', 'error');
+        return;
+      }
+      menu = cats;
+      drawCategories();
+      drawDesserts();
+    }
+
+    // ------------------------------------------------------------------
+    document.getElementById('add-size-row').addEventListener('click', () => {
+      document.getElementById('size-rows').appendChild(sizeRow());
+    });
+
+    document.getElementById('category-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const button = e.target.querySelector('button[type="submit"]');
+      await window.withBusy(button, 'Adding…', async () => {
+        const r = await send('POST', '/api/categories',
+          { name: document.getElementById('cat-name').value });
+        if (r.ok) {
+          window.showMessage(r.data.message || 'Category added.', 'success');
+          e.target.reset();
+          loadMenu();
+        } else {
+          window.showMessage(r.data.error || 'Could not add the category.', 'error');
+        }
+      });
+    });
+
+    document.getElementById('dessert-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const rows = [...document.querySelectorAll('#size-rows .size-row')];
+      const sizes = rows.map(row => {
+        const [l, p, m] = row.querySelectorAll('input');
+        return {
+          label: l.value,
+          price: Number(p.value),
+          recipe_multiplier: Number(m.value)
+        };
+      });
+      const button = e.target.querySelector('button[type="submit"]');
+      await window.withBusy(button, 'Adding…', async () => {
+        const r = await send('POST', '/api/desserts', {
+          category_id: Number(document.getElementById('d-category').value),
+          name: document.getElementById('d-name').value,
+          description: document.getElementById('d-description').value,
+          lead_time_days: Number(document.getElementById('d-lead').value),
+          sizes
+        });
+        if (r.ok) {
+          window.showMessage(r.data.message || 'Dessert added.', 'success');
+          e.target.reset();
+          document.getElementById('d-lead').value = '0';
+          clearSizes();
+          loadMenu();
+        } else {
+          window.showMessage(r.data.error || 'Could not add the dessert.', 'error');
+        }
+      });
+    });
+
+    (async () => {
+      clearSizes();
+      const first = loadMenu();
+      me = await window.mePromise;
+      if (!me) return;
+      if (me.role !== 'admin') {
+        document.querySelector('h1').textContent = 'Menu admin is for admin accounts';
+        window.showMessage('Ask an admin if the menu needs a change.', 'info');
+        document.querySelectorAll('form, #categories, #desserts, h2').forEach(n => {
+          n.hidden = true;
+        });
+        return;
+      }
+      await first;
+    })();
+  </script>
+  </main>
+</body>
+</html>

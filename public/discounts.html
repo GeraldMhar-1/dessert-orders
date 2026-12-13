@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Promo codes · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header id="auth-bar"></header>
+  <script src="/auth.js"></script>
+
+  <main id="main">
+    <h1>Promo codes</h1>
+    <p id="message"></p>
+
+    <p>A used code counts once for each order it is put on.</p>
+    <ul id="list" class="list"></ul>
+
+    <h2>Add a promo code</h2>
+    <form id="add-form">
+      <label>Code
+        <input id="d-code" placeholder="Code, e.g. HARVEST10" maxlength="30" required>
+      </label>
+      <label>Type
+        <select id="d-type">
+          <option value="percent">Percent off the subtotal</option>
+          <option value="fixed">Fixed amount off (₱)</option>
+        </select>
+      </label>
+      <label>Value
+        <input id="d-value" type="number" min="0" step="0.01" required>
+      </label>
+      <label>Valid from
+        <input id="d-from" type="date" required>
+      </label>
+      <label>Valid until
+        <input id="d-until" type="date" required>
+      </label>
+      <label>Most uses (leave empty for no limit)
+        <input id="d-uses" type="number" min="1" step="1">
+      </label>
+      <button type="submit">Add code</button>
+    </form>
+  </main>
+
+  <script>
+    const el = (tag, text) => {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    function send(method, url, body) {
+      return fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      }).then(async r => ({ ok: r.ok, data: await r.json() }));
+    }
+    function day(value) {
+      return value ? String(value).slice(0, 10) : '—';
+    }
+
+    async function loadAll() {
+      const list = document.getElementById('list');
+      window.showLoading(list);
+
+      let res, rows;
+      try {
+        res = await fetch('/api/discounts');
+        rows = await res.json();
+      } catch {
+        window.showLoadError(list);
+        return;
+      }
+      list.textContent = '';
+
+      if (!res.ok) {
+        window.showLoadError(list);
+        window.showMessage(rows.error || 'Could not load the promo codes.', 'error');
+        return;
+      }
+      if (rows.length === 0) {
+        const li = el('li', 'No promo codes yet. Add the first one below.');
+        li.className = 'empty';
+        list.appendChild(li);
+        return;
+      }
+
+      rows.forEach(d => {
+        const li = el('li');
+        li.appendChild(el('p', d.code +
+          ' · ' + (d.discount_type === 'percent'
+            ? Number(d.value) + '% off'
+            : window.money(d.value) + ' off') +
+          ' · ' + day(d.valid_from) + ' to ' + day(d.valid_until) +
+          ' · used ' + d.uses +
+          (d.max_uses === null ? '' : ' of ' + d.max_uses) +
+          (d.is_active ? '' : ' · turned off')));
+
+        const toggle = el('button', d.is_active ? 'Turn off' : 'Turn on');
+        toggle.type = 'button';
+        toggle.className = d.is_active ? 'btn-danger' : 'btn-quiet';
+        toggle.addEventListener('click', async () => {
+          await window.withBusy(toggle, 'Saving…', async () => {
+            const r = await send('PATCH', '/api/discounts/' + d.discount_id,
+              { is_active: !d.is_active });
+            if (r.ok) {
+              window.showMessage(r.data.message || 'Saved.', 'success');
+              loadAll();
+            } else {
+              window.showMessage(r.data.error || 'Could not save.', 'error');
+            }
+          });
+        });
+        li.appendChild(toggle);
+        list.appendChild(li);
+      });
+    }
+
+    document.getElementById('add-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const uses = document.getElementById('d-uses').value;
+      const button = e.target.querySelector('button[type="submit"]');
+      await window.withBusy(button, 'Adding…', async () => {
+        const r = await send('POST', '/api/discounts', {
+          code: document.getElementById('d-code').value,
+          discount_type: document.getElementById('d-type').value,
+          value: Number(document.getElementById('d-value').value),
+          valid_from: document.getElementById('d-from').value,
+          valid_until: document.getElementById('d-until').value,
+          max_uses: uses === '' ? null : Number(uses)
+        });
+        if (r.ok) {
+          window.showMessage(r.data.message || 'Promo code added.', 'success');
+          e.target.reset();
+          loadAll();
+        } else {
+          window.showMessage(r.data.error || 'Could not add the code.', 'error');
+        }
+      });
+    });
+
+    (async () => {
+      const first = loadAll();
+      const me = await window.mePromise;
+      if (!me) return;
+      if (me.role !== 'admin') {
+        document.querySelector('h1').textContent = 'Promo codes is for admin accounts';
+        window.showMessage('Ask an admin to add or turn off a promo code.', 'info');
+        document.querySelectorAll('h2, form, #list').forEach(n => { n.hidden = true; });
+        return;
+      }
+      await first;
+    })();
+  </script>
+</body>
+</html>

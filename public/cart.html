@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cart · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header id="auth-bar"></header>
+  <script src="/auth.js"></script>
+
+  <main id="main">
+    <h1>Cart and checkout</h1>
+    <p id="message"></p>
+
+    <ul id="cart" class="list"></ul>
+    <p id="subtotal" class="money"></p>
+
+    <form id="checkout-form">
+      <label>Pickup or delivery
+        <select id="fulfillment">
+          <option value="pickup">Pickup</option>
+          <option value="delivery">Delivery</option>
+        </select>
+      </label>
+      <fieldset id="address-picker" class="card" hidden>
+        <legend>Delivery address</legend>
+        <div id="saved-addresses"></div>
+        <label class="radio-row">
+          <input type="radio" name="addr" value="new" id="addr-new">
+          <span>Use a new address</span>
+        </label>
+        <div id="new-address-fields" hidden>
+          <label>New address
+            <input id="address" maxlength="255">
+          </label>
+          <p id="address-error" class="field-error-text" role="alert" hidden></p>
+          <label>Label for it (Home, Work…)
+            <input id="address-label" maxlength="30" value="Home">
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="save-address" checked>
+            <span>Save it to my addresses</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="make-default">
+            <span>Make it my default address</span>
+          </label>
+        </div>
+      </fieldset>
+      <label>When do you need it?
+        <input id="due" type="datetime-local" required>
+      </label>
+      <p id="due-error" class="field-error-text" role="alert" hidden></p>
+      <p id="hint" class="muted"></p>
+      <button type="submit">Place order</button>
+    </form>
+  </main>
+
+  <script>
+    let cart = [];
+    let deliveryFee = 0;
+    let leadDays = 0;
+
+    function toLocalInput(d) {
+      const p = n => String(n).padStart(2, '0');
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+        'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+    }
+
+    function fmtMinute(value) {
+      return new Date(value).toLocaleString(undefined, {
+        year: 'numeric', month: 'numeric', day: 'numeric',
+        hour: 'numeric', minute: '2-digit'
+      });
+    }
+
+    function render() {
+      const ul = document.getElementById('cart');
+      const sub = document.getElementById('subtotal');
+      ul.textContent = '';
+
+      if (cart.length === 0) {
+        sub.textContent = '';
+        document.getElementById('checkout-form').hidden = true;
+        const li = document.createElement('li');
+        li.className = 'empty';
+        li.append('Your cart is empty. Pick something from the menu. ');
+        const a = document.createElement('a');
+        a.href = '/';
+        a.textContent = 'See the menu';
+        li.append(a);
+        ul.appendChild(li);
+        return;
+      }
+      document.getElementById('checkout-form').hidden = false;
+
+      let subtotal = 0;
+      cart.forEach((item, idx) => {
+        const line = Number(item.price) * item.quantity;
+        subtotal += line;
+
+        const li = document.createElement('li');
+
+        const name = document.createElement('p');
+        name.textContent = item.dessert + ' (' + item.label + ') · ' +
+          window.money(item.price) + ' each';
+        li.appendChild(name);
+
+        const qty = document.createElement('input');
+        qty.type = 'number';
+        qty.min = '1';
+        qty.max = '100';
+        qty.step = '1';
+        qty.value = item.quantity;
+        qty.setAttribute('aria-label', 'Quantity for ' + item.dessert);
+        qty.addEventListener('change', () => {
+          const v = Number(qty.value);
+          item.quantity = Number.isInteger(v) && v > 0 ? Math.min(v, 100) : 1;
+          window.writeCart(cart);
+          render();
+        });
+
+        const note = document.createElement('input');
+        note.placeholder = 'Note, e.g. message on the cake (optional)';
+        note.maxLength = 255;
+        note.value = item.note || '';
+        note.setAttribute('aria-label', 'Note for ' + item.dessert);
+        note.addEventListener('change', () => {
+          item.note = note.value.trim();
+          window.writeCart(cart);
+        });
+
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'btn-quiet';
+        rm.textContent = 'Remove';
+        rm.addEventListener('click', () => {
+          const removed = cart[idx];
+          cart.splice(idx, 1);
+          window.writeCart(cart);
+          render();
+
+          // A removed line can come back with one tap. It is only a cart,
+          // so there is no reason to make the person pick it again.
+          window.showMessage('Removed ' + removed.dessert + ' (' + removed.label + ').', 'info');
+          const undo = document.createElement('button');
+          undo.type = 'button';
+          undo.className = 'btn-quiet';
+          undo.textContent = 'Undo';
+          undo.addEventListener('click', () => {
+            cart.splice(idx, 0, removed);
+            window.writeCart(cart);
+            render();
+            window.showMessage('Put back ' + removed.dessert + ' (' + removed.label + ').', 'success');
+          });
+          document.getElementById('message').append(' ', undo);
+        });
+
+        li.append(qty, note, rm);
+        ul.appendChild(li);
+      });
+
+      const delivery = document.getElementById('fulfillment').value === 'delivery';
+      const fee = delivery ? deliveryFee : 0;
+      sub.textContent = 'Subtotal: ' + window.money(subtotal) +
+        (delivery ? ' · Delivery fee: ' + window.money(fee) : '') +
+        ' · Total: ' + window.money(subtotal + fee);
+    }
+
+    let addresses = [];
+
+    // One radio button per saved address, then the "new address" choice.
+    function drawAddresses() {
+      const box = document.getElementById('saved-addresses');
+      box.textContent = '';
+      addresses.forEach(a => {
+        const label = document.createElement('label');
+        label.className = 'radio-row';
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'addr';
+        radio.value = String(a.address_id);
+        const text = document.createElement('span');
+        text.textContent = a.label + ' · ' + a.line +
+          (a.is_default ? ' (default)' : '');
+        radio.addEventListener('change', updateAddressMode);
+        label.append(radio, text);
+        box.appendChild(label);
+      });
+      const def = addresses.find(a => a.is_default) || addresses[0];
+      const pick = def
+        ? document.querySelector('input[name="addr"][value="' + def.address_id + '"]')
+        : document.getElementById('addr-new');
+      if (pick) pick.checked = true;
+      updateAddressMode();
+    }
+
+    function updateAddressMode() {
+      const isNew = document.getElementById('addr-new').checked;
+      document.getElementById('new-address-fields').hidden = !isNew;
+    }
+
+    function updateDelivery() {
+      const delivery = document.getElementById('fulfillment').value === 'delivery';
+      document.getElementById('address-picker').hidden = !delivery;
+      render();
+    }
+
+    document.getElementById('fulfillment').addEventListener('change', updateDelivery);
+    document.getElementById('addr-new').addEventListener('change', updateAddressMode);
+    document.getElementById('address').addEventListener('input', () => {
+      document.getElementById('address-error').hidden = true;
+      document.getElementById('address').classList.remove('field-error');
+    });
+    document.getElementById('due').addEventListener('input', () => {
+      document.getElementById('due-error').hidden = true;
+      document.getElementById('due').classList.remove('field-error');
+    });
+
+    document.getElementById('checkout-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (cart.length === 0) {
+        window.showMessage('Your cart is empty.', 'error');
+        return;
+      }
+
+      // Say why before the request when the date is too early, next to the
+      // field the person must change.
+      const dueInput = document.getElementById('due');
+      const dueError = document.getElementById('due-error');
+      if (!dueInput.value) {
+        dueError.textContent = 'Choose the date and time you need the order.';
+        dueError.hidden = false;
+        dueInput.classList.add('field-error');
+        dueInput.focus();
+        return;
+      }
+      if (dueInput.min && dueInput.value < dueInput.min) {
+        dueError.textContent = 'This cart needs at least ' + leadDays +
+          (leadDays === 1 ? ' day of notice.' : ' days of notice.') + ' The earliest is ' +
+          fmtMinute(dueInput.min) + '.';
+        dueError.hidden = false;
+        dueInput.classList.add('field-error');
+        dueInput.focus();
+        return;
+      }
+      dueError.hidden = true;
+      dueInput.classList.remove('field-error');
+
+      const button = e.target.querySelector('button[type="submit"]');
+      await window.withBusy(button, 'Placing…', async () => {
+        try {
+          const fulfillment = document.getElementById('fulfillment').value;
+          const body = {
+            fulfillment_type: fulfillment,
+            due_date: document.getElementById('due').value,
+            items: cart.map(i => ({
+              size_id: i.size_id,
+              quantity: i.quantity,
+              note: i.note || ''
+            }))
+          };
+          if (fulfillment === 'delivery') {
+            const chosen = document.querySelector('input[name="addr"]:checked');
+            if (chosen && chosen.value !== 'new') {
+              body.address_id = Number(chosen.value);
+            } else {
+              const addressInput = document.getElementById('address');
+              const addressError = document.getElementById('address-error');
+              const text = addressInput.value.trim();
+              if (!text) {
+                addressError.textContent = 'Type the delivery address, or pick a saved one above.';
+                addressError.hidden = false;
+                addressInput.classList.add('field-error');
+                addressInput.focus();
+                return;
+              }
+              addressError.hidden = true;
+              addressInput.classList.remove('field-error');
+              body.delivery_address = text;
+              body.save_address = document.getElementById('save-address').checked;
+              body.address_label = document.getElementById('address-label').value.trim();
+              body.make_default = document.getElementById('make-default').checked;
+            }
+          }
+
+          const res = await fetch('/api/orders', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          const data = await res.json();
+
+          if (res.ok) {
+            window.writeCart([]);
+            sessionStorage.setItem('orderPlaced', JSON.stringify({
+              id: data.order_id,
+              total: data.total
+            }));
+            location.href = '/my-orders.html';
+          } else {
+            window.showMessage(data.error || 'Could not place the order.', 'error');
+          }
+        } catch {
+          window.showMessage('Could not place the order. Check that the server is running.', 'error');
+        }
+      });
+    });
+
+    (async () => {
+      // The cart is on this machine, so show it at once. The account check
+      // and the saved addresses run beside it, not before it.
+      cart = window.readCart();
+      render();
+
+      const addressPromise = fetch('/api/my/addresses')
+        .then(r => (r.ok ? r.json() : []))
+        .catch(() => []);
+
+      const user = await window.mePromise;
+      if (!user) return;
+      if (user.role !== 'customer') {
+        document.querySelector('h1').textContent = 'Only a customer account can order';
+        document.getElementById('checkout-form').hidden = true;
+        document.getElementById('cart').hidden = true;
+        document.getElementById('subtotal').textContent = '';
+        return;
+      }
+
+      deliveryFee = Number(user.delivery_fee || 0);
+      if (user.customer && user.customer.address) {
+        document.getElementById('address').value = user.customer.address;
+      }
+
+      addresses = await addressPromise;
+      drawAddresses();
+      updateAddressMode();
+
+      cart = window.readCart();
+      leadDays = cart.reduce((m, i) => Math.max(m, Number(i.lead_time_days || 0)), 0);
+
+      const min = new Date(Date.now() + leadDays * 86400000);
+      document.getElementById('due').min = toLocalInput(min);
+      document.getElementById('hint').textContent = leadDays > 0
+        ? 'Your cart needs at least ' + leadDays + (leadDays === 1 ? ' day of notice.' : ' days of notice.') + ' The earliest is ' +
+          fmtMinute(min) + '.'
+        : '';
+
+      render();
+    })();
+  </script>
+</body>
+</html>

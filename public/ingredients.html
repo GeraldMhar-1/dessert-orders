@@ -1,0 +1,733 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ingredients · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header id="auth-bar"></header>
+  <script src="/auth.js"></script>
+  <script src="/units.js"></script>
+
+  <main id="main">
+    <div class="page-head">
+      <h1>Ingredients</h1>
+      <p>Stock, price and allergens are kept for each ingredient. The unit is the
+        small one used in recipes: grams, millilitres or pieces. A pack size (a
+        1 kg bag, a 500 g bag) is never saved.</p>
+    </div>
+    <p id="message"></p>
+
+    <nav class="quick-nav" aria-label="On this page">
+      <a href="#add">Add an ingredient</a>
+      <a href="#list">Ingredient list</a>
+      <a href="#allergens-section">Allergens</a>
+    </nav>
+
+    <section class="section" id="add" aria-labelledby="add-title">
+      <details class="panel">
+        <summary id="add-title">Add an ingredient</summary>
+        <form id="add-form">
+          <div class="form-grid">
+            <label class="span-2">Name
+              <input id="a-name" placeholder="e.g. Fresh milk" maxlength="100" required>
+            </label>
+            <label>What kind of ingredient is it?
+              <select id="a-kind" required>
+                <option value="g">Dry or solid — grams (g)</option>
+                <option value="ml">Liquid — millilitres (ml)</option>
+                <option value="pc">Counted — pieces (pc)</option>
+              </select>
+            </label>
+            <label>Warn me when stock is at or under
+              <input id="a-reorder" type="number" min="0" step="0.001" value="0"
+                     aria-describedby="a-reorder-unit">
+            </label>
+            <p class="hint span-2" id="a-reorder-unit">The reorder level is in grams.</p>
+            <label class="span-2">Price of one <span class="unit-word">gram</span> in ₱
+              <input id="a-cost" type="number" min="0" step="0.0001" value="0">
+            </label>
+          </div>
+
+          <div class="toolbar">
+            <button type="button" class="btn-icon" id="a-helper-toggle"
+                    aria-expanded="false" aria-controls="a-paid-box">
+              <span aria-hidden="true">🧮</span> Work out the price from what I paid
+            </button>
+          </div>
+
+          <div id="a-paid-box" class="form-grid subsection" hidden>
+            <label>I paid ₱
+              <input id="a-paid" type="number" min="0" step="0.01" placeholder="e.g. 90">
+            </label>
+            <label>for this many <span class="unit-word-plural">grams</span>
+              <input id="a-qty" type="number" min="0.001" step="0.001" placeholder="e.g. 1000">
+            </label>
+            <p class="span-2">
+              <button type="button" id="a-calc">Use this price</button>
+            </p>
+          </div>
+
+          <p>
+            <button type="submit">Add ingredient</button>
+          </p>
+        </form>
+      </details>
+    </section>
+
+    <section class="section" id="list" aria-labelledby="list-title">
+      <div class="section-head">
+        <h2 id="list-title">Ingredient list</h2>
+        <p class="hint">Stock is the sum of every stock movement. Low means at or
+          under the reorder level.</p>
+      </div>
+      <div id="ingredient-list"></div>
+      <div id="log-box"></div>
+    </section>
+
+    <section class="section" id="allergens-section" aria-labelledby="allergens-title">
+      <div class="panel">
+        <h2 id="allergens-title">Allergens</h2>
+        <p class="hint">These are the words a customer can be warned about. Set
+          them on each ingredient below, under its own card.</p>
+        <ul id="allergens" class="toolbar"></ul>
+        <form id="allergen-form" class="toolbar">
+          <input id="al-name" placeholder="New allergen, e.g. Sesame" maxlength="50"
+                 required aria-label="New allergen name">
+          <button type="submit">Add allergen</button>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const msg = document.getElementById('message');
+    let me = null;
+    let ingredients = [];
+    let allergens = [];
+
+    // The unit is stored as a short code. People read words, so the page shows
+    // the word and the code together.
+    const UNIT_WORD = { g: 'gram', ml: 'millilitre', pc: 'piece' };
+    const UNIT_WORD_PLURAL = { g: 'grams', ml: 'millilitres', pc: 'pieces' };
+    const KIND_NAME = { g: 'Dry or solid', ml: 'Liquid', pc: 'Counted' };
+    const KIND_ORDER = ['g', 'ml', 'pc'];
+
+    const el = (tag, text) => {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    function add(box, tag, text) {
+      const node = el(tag, text);
+      box.appendChild(node);
+      return node;
+    }
+    function send(method, url, body) {
+      return fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      }).then(async r => ({ ok: r.ok, data: await r.json() }));
+    }
+    function unitSelect(value) {
+      const s = el('select');
+      KIND_ORDER.forEach(u => {
+        const o = el('option', KIND_NAME[u] + ' (' + u + ')');
+        o.value = u;
+        s.appendChild(o);
+      });
+      s.value = value;
+      return s;
+    }
+    function amount(value) {
+      return Number(Number(value).toFixed(3));
+    }
+    function say(data) {
+      let text = data.message || data.error || '';
+      const cleared = data.cleared_desserts;
+      if (Array.isArray(cleared) && cleared.length > 0) {
+        text += ' This change cleared the allergen check for ' +
+          cleared.length + ' dessert' + (cleared.length === 1 ? '' : 's') +
+          ': ' + cleared.join(', ') + '.';
+      }
+      window.showMessage(text, data.error ? 'error' : 'success');
+    }
+
+    function money(value) {
+      const n = Number(value || 0);
+      const fixed = Math.abs(n).toFixed(2);
+      const dot = fixed.indexOf('.');
+      const whole = fixed.slice(0, dot).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      return (n < 0 ? '-₱' : '₱') + whole + fixed.slice(dot);
+    }
+    function unitPrice(value) {
+      const n = Number(value || 0);
+      // Zero is shown as money, with two decimals. Four decimals are only
+      // for a small price that is more than zero.
+      return '₱' + Math.abs(n).toFixed(n === 0 || Math.abs(n) >= 0.01 ? 2 : 4);
+    }
+    // A big amount of a small unit is easier to read in its large unit.
+    function bigUnit(value, unit) {
+      const n = Number(value);
+      if (unit === 'g' && Math.abs(n) >= 1000) return (n / 1000) + ' kg';
+      if (unit === 'ml' && Math.abs(n) >= 1000) return (n / 1000) + ' L';
+      return '';
+    }
+    // The amount once, plus the big unit when the amount is large.
+    // 11450 grams -> "11450 grams · 11.45 kg"
+    function stockLine(value, unit) {
+      const n = amount(value);
+      const big = bigUnit(n, unit);
+      return n + ' ' + UNIT_WORD_PLURAL[unit] + (big ? ' · ' + big : '');
+    }
+
+    // ------------------------------------------------------------------
+    // Allergen names
+    // ------------------------------------------------------------------
+    function drawAllergens() {
+      const ul = document.getElementById('allergens');
+      ul.textContent = '';
+      if (allergens.length === 0) {
+        ul.appendChild(el('li', 'No allergens yet.'));
+        return;
+      }
+      allergens.forEach(a => {
+        const li = el('li', a.name);
+        li.className = 'tag';
+        ul.appendChild(li);
+      });
+    }
+
+    function allergenChips(section, i, all) {
+      all.append('Allergens: ');
+      if (i.allergens.length === 0) {
+        all.append('none set.');
+        return;
+      }
+      i.allergens.forEach(a => {
+        const chip = el('button',
+          a.name + ' (' + (a.kind === 'contains' ? 'contains' : 'may contain') + ') ×');
+        chip.type = 'button';
+        chip.className = 'btn-quiet';
+        chip.setAttribute('aria-label', 'Remove ' + a.name + ' from ' + i.name);
+        chip.addEventListener('click', async () => {
+          await window.withBusy(chip, 'Removing…', async () => {
+            const r = await send('DELETE',
+              '/api/ingredients/' + i.ingredient_id + '/allergens/' + a.allergen_id);
+            say(r.data);
+            if (r.ok) loadAll();
+          });
+        });
+        all.append(chip, ' ');
+      });
+    }
+
+    // ------------------------------------------------------------------
+    // One card per ingredient, grouped by kind
+    // ------------------------------------------------------------------
+    function drawList() {
+      const box = document.getElementById('ingredient-list');
+      box.textContent = '';
+      if (ingredients.length === 0) {
+        const p = el('p', 'No ingredients yet. Add the first one above, then set its recipe and its stock.');
+        p.className = 'empty';
+        box.appendChild(p);
+        return;
+      }
+
+      KIND_ORDER.forEach(unit => {
+        const group = ingredients.filter(i => i.unit === unit);
+        if (group.length === 0) return;
+
+        const section = el('section');
+        section.className = 'section';
+        const head = el('div');
+        head.className = 'section-head';
+        head.appendChild(el('h3', KIND_NAME[unit] +
+          ' — measured in ' + UNIT_WORD_PLURAL[unit] + ' (' + unit + ')'));
+        section.appendChild(head);
+
+        group.forEach(i => section.appendChild(ingredientCard(i)));
+        box.appendChild(section);
+      });
+
+      // An old row could hold a unit this page does not know. Never hide it.
+      const known = KIND_ORDER;
+      const other = ingredients.filter(i => !known.includes(i.unit));
+      if (other.length > 0) {
+        const section = el('section');
+        section.className = 'section';
+        add(section, 'h3', 'Other units');
+        other.forEach(i => section.appendChild(ingredientCard(i)));
+        box.appendChild(section);
+      }
+    }
+
+    function ingredientCard(i) {
+      const section = el('section');
+      section.className = 'card';
+
+      const title = el('h4');
+      title.append(i.name + ' ');
+      const kind = el('span', KIND_NAME[i.unit] + ' · ' + UNIT_WORD_PLURAL[i.unit]);
+      kind.className = 'tag';
+      title.appendChild(kind);
+      if (!i.is_active) title.append(' · inactive');
+      section.appendChild(title);
+
+      // Stock, in words and in its large unit
+      const stock = add(section, 'p', 'Stock: ' + stockLine(i.stock, i.unit));
+      add(stock, 'span', ' · reorder at ' +
+        stockLine(Number(i.reorder_level), i.unit));
+      if (i.low) {
+        const mark = add(stock, 'strong', ' · REORDER NOW');
+        mark.style.marginLeft = '.25rem';
+      }
+
+      let from = 'typed by hand, used until the first purchase';
+      if (!i.no_purchase) {
+        from = 'latest purchase' +
+          (i.price_source
+            ? ' from ' + (i.price_source.supplier_name || 'an unknown supplier') +
+              ' on ' + i.price_source.purchased_on +
+              ' (purchase #' + i.price_source.purchase_id + ')'
+            : '');
+      }
+      if (i.no_purchase && !(Number(i.price_per_unit) > 0)) {
+        // No purchase yet and no typed price: there is no price to show.
+        add(section, 'p', 'Price of one ' + UNIT_WORD[i.unit] +
+          ': no price set yet. Type a price, or record a purchase.');
+      } else {
+        add(section, 'p', 'Price of one ' + UNIT_WORD[i.unit] + ': ' +
+          unitPrice(i.price_per_unit) + ' · ' + from);
+      }
+
+      // Allergens sit in their own part of the card, not mixed with the money.
+      const sub = el('div');
+      sub.className = 'subsection';
+      add(sub, 'h5', 'Allergens').style.margin = '0 0 .35rem';
+      const all = el('p');
+      allergenChips(sub, i, all);
+      sub.appendChild(all);
+
+      if (allergens.length > 0) {
+        const alForm = el('form');
+        alForm.className = 'toolbar';
+        const alSelect = el('select');
+        alSelect.setAttribute('aria-label', 'Allergen for ' + i.name);
+        allergens.forEach(a => {
+          const o = el('option', a.name);
+          o.value = a.allergen_id;
+          alSelect.appendChild(o);
+        });
+        const kindSelect = el('select');
+        kindSelect.setAttribute('aria-label', 'How ' + i.name + ' carries it');
+        [['contains', 'contains'], ['may_contain', 'may contain']].forEach(([v, t]) => {
+          const o = el('option', t);
+          o.value = v;
+          kindSelect.appendChild(o);
+        });
+        const setBtn = el('button', 'Set allergen');
+        setBtn.type = 'submit';
+        alForm.append(alSelect, kindSelect, setBtn);
+        alForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          await window.withBusy(setBtn, 'Saving…', async () => {
+            const r = await send('POST',
+              '/api/ingredients/' + i.ingredient_id + '/allergens',
+              { allergen_id: Number(alSelect.value), kind: kindSelect.value });
+            say(r.data);
+            if (r.ok) loadAll();
+          });
+        });
+        sub.appendChild(alForm);
+      }
+      section.appendChild(sub);
+
+      // Changing the details is folded away, so the list stays short.
+      const details = el('details');
+      details.className = 'subsection';
+      const summary = el('summary', 'Change the name, unit, reorder level or price');
+      summary.style.cursor = 'pointer';
+      summary.style.fontWeight = '700';
+      details.appendChild(summary);
+
+      const edit = el('form');
+      edit.className = 'form-grid';
+      const name = el('input');
+      name.value = i.name;
+      name.maxLength = 100;
+      name.setAttribute('aria-label', 'Name of ' + i.name);
+      const nameLabel = el('label', 'Name');
+      nameLabel.appendChild(name);
+
+      const unit = unitSelect(i.unit);
+      unit.setAttribute('aria-label', 'Unit of ' + i.name);
+      const unitLabel = el('label', 'What kind is it?');
+      unitLabel.appendChild(unit);
+
+      const reorder = el('input');
+      reorder.type = 'number';
+      reorder.min = '0';
+      reorder.step = '0.001';
+      reorder.value = Number(i.reorder_level);
+      reorder.setAttribute('aria-label', 'Reorder level of ' + i.name);
+      const reorderLabel = el('label',
+        'Warn at or under (' + UNIT_WORD_PLURAL[i.unit] + ')');
+      reorderLabel.appendChild(reorder);
+
+      const cost = el('input');
+      cost.type = 'number';
+      cost.min = '0';
+      cost.step = '0.0001';
+      cost.value = Number(i.unit_cost).toFixed(2);
+      cost.setAttribute('aria-label', 'Typed price of one ' + i.unit + ' of ' + i.name);
+      const costLabel = el('label', 'Typed price of one ' + UNIT_WORD[i.unit] +
+        ' in ₱ (only until the first purchase)');
+      costLabel.appendChild(cost);
+
+      const save = el('button', 'Save changes');
+      save.type = 'submit';
+      edit.append(nameLabel, unitLabel, reorderLabel, costLabel, save);
+      edit.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await window.withBusy(save, 'Saving…', async () => {
+          const r = await send('PATCH', '/api/ingredients/' + i.ingredient_id, {
+            name: name.value,
+            unit: unit.value,
+            reorder_level: Number(reorder.value),
+            unit_cost: Number(cost.value)
+          });
+          say(r.data);
+          if (r.ok) loadAll();
+        });
+      });
+      details.appendChild(edit);
+
+      const actions = el('div');
+      actions.className = 'toolbar';
+      actions.style.marginTop = '.75rem';
+      const toggle = el('button', i.is_active ? 'Set inactive' : 'Set active');
+      toggle.type = 'button';
+      toggle.className = 'btn-quiet';
+      toggle.addEventListener('click', async () => {
+        await window.withBusy(toggle, 'Saving…', async () => {
+          const r = await send('PATCH', '/api/ingredients/' + i.ingredient_id,
+            { is_active: !i.is_active });
+          say(r.data);
+          if (r.ok) loadAll();
+        });
+      });
+
+      const log = el('button', 'Show stock log');
+      log.type = 'button';
+      log.className = 'btn-quiet';
+      log.addEventListener('click', () => showLog(i.ingredient_id));
+      actions.append(toggle, log);
+      details.appendChild(actions);
+      section.appendChild(details);
+
+      return section;
+    }
+
+    // ------------------------------------------------------------------
+    // One ingredient's stock log, with the movement form
+    // ------------------------------------------------------------------
+    async function showLog(id) {
+      const box = document.getElementById('log-box');
+      window.showLoading(box);
+
+      let res, data;
+      try {
+        res = await fetch('/api/ingredients/' + id + '/stock');
+        data = await res.json();
+      } catch {
+        window.showLoadError(box);
+        return;
+      }
+      box.textContent = '';
+
+      if (!res.ok) {
+        window.showLoadError(box);
+        window.showMessage(data.error || 'Could not load the stock log.', 'error');
+        return;
+      }
+      box.className = 'card';
+
+      add(box, 'h2', 'Stock log · ' + data.name);
+      add(box, 'p', 'Current stock: ' + stockLine(data.stock, data.unit) +
+        (data.low ? ' · at or under the reorder level' : ''));
+
+      if (data.movements.length === 0) {
+        add(box, 'p', 'No movements yet.');
+      } else {
+        const ul = el('ul');
+        data.movements.forEach(m => {
+          ul.appendChild(el('li',
+            (Number(m.quantity_change) > 0 ? '+' : '') + amount(m.quantity_change) + ' ' +
+            UNIT_WORD_PLURAL[data.unit] +
+            ' · ' + m.reason +
+            (m.order_id ? ' · order #' + m.order_id : '') +
+            ' · ' + new Date(m.created_at).toLocaleString() +
+            ' · by ' + (m.logged_by_name || 'unknown') +
+            (m.note ? ' — "' + m.note + '"' : '')));
+        });
+        box.appendChild(ul);
+      }
+
+      add(box, 'h3', 'Record a movement');
+      add(box, 'p', 'Order use is not recorded here. Draw it from the order screen.');
+
+      const form = el('form');
+      form.className = 'form-grid';
+      const reason = el('select');
+      reason.setAttribute('aria-label', 'Why the stock moved');
+      [['restock', 'Restock (add stock)'], ['waste', 'Waste (lose stock)'],
+        ['adjustment', 'Adjustment (correction)']].forEach(([v, t]) => {
+        const o = el('option', t);
+        o.value = v;
+        reason.appendChild(o);
+      });
+      const reasonLabel = el('label', 'Why');
+      reasonLabel.appendChild(reason);
+
+      const change = el('input');
+      change.type = 'number';
+      change.step = '0.001';
+      change.placeholder = 'e.g. -2.5';
+      change.required = true;
+      change.setAttribute('aria-label', 'Quantity change');
+
+      // The change can be typed in grams or kilograms, and so on. 1.5 kg of
+      // a change means 1500 in the saved unit.
+      const changeUnit = el('select');
+      changeUnit.setAttribute('aria-label', 'Unit of the change');
+      window.unitChoices(data.unit).forEach(c => {
+        const o = el('option', c.label);
+        o.value = c.unit;
+        changeUnit.appendChild(o);
+      });
+
+      const changeBox = el('span');
+      changeBox.className = 'inline-row';
+      changeBox.append(change, changeUnit);
+      const changeLabel = el('label', 'Change');
+      changeLabel.appendChild(changeBox);
+
+      const note = el('input');
+      note.placeholder = 'Note (optional)';
+      note.maxLength = 255;
+      note.setAttribute('aria-label', 'Note about the movement');
+      const noteLabel = el('label', 'Note');
+      noteLabel.appendChild(note);
+
+      const btn = el('button', 'Save movement');
+      btn.type = 'submit';
+
+      // A pack helper for a restock: 6 packs of 150 fills 900. It only fills
+      // the field. Nothing about packs is saved.
+      const packs = el('input');
+      packs.type = 'number';
+      packs.min = '0';
+      packs.step = '1';
+      packs.placeholder = 'e.g. 6';
+      packs.setAttribute('aria-label', 'How many packs');
+      const packsLabel = el('label', 'Packs received');
+      packsLabel.appendChild(packs);
+
+      const packSize = el('input');
+      packSize.type = 'number';
+      packSize.min = '0';
+      packSize.step = '0.001';
+      packSize.placeholder = 'e.g. 150';
+      packSize.setAttribute('aria-label', 'Size of one pack');
+
+      const packUnit = el('select');
+      packUnit.setAttribute('aria-label', 'Unit of the pack size');
+      window.unitChoices(data.unit).forEach(c => {
+        const o = el('option', c.label);
+        o.value = c.unit;
+        packUnit.appendChild(o);
+      });
+
+      const packBox = el('span');
+      packBox.className = 'inline-row';
+      packBox.append(packSize, packUnit);
+      const packLabel = el('label', 'Size of one pack');
+      packLabel.appendChild(packBox);
+
+      const fill = el('button', 'Fill the quantity from packs');
+      fill.type = 'button';
+      fill.className = 'btn-quiet';
+      fill.addEventListener('click', () => {
+        const n = Number(packs.value);
+        const size = window.toBaseUnit(packSize.value, packUnit.value, data.unit);
+        if (!(n > 0) || !(size > 0)) {
+          window.showMessage('Type the number of packs and the size of one pack.', 'error');
+          return;
+        }
+        change.value = String(amount(n * size));
+        changeUnit.value = data.unit;
+        window.showMessage('Filled ' + amount(n * size) + ' ' +
+          UNIT_WORD_PLURAL[data.unit] +
+          '. Packs are not saved: only the quantity is.', 'success');
+      });
+
+      const fillRow = el('p');
+      fillRow.className = 'span-2';
+      fillRow.appendChild(fill);
+
+      form.append(reasonLabel, changeLabel, packsLabel, packLabel, fillRow,
+        noteLabel, btn);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await window.withBusy(btn, 'Saving…', async () => {
+          const r = await send('POST', '/api/ingredients/' + id + '/stock', {
+            reason: reason.value,
+            quantity_change: window.toBaseUnit(change.value, changeUnit.value, data.unit),
+            note: note.value
+          });
+          say(r.data);
+          if (r.ok) {
+            loadAll();
+            showLog(id);
+          }
+        });
+      });
+      box.appendChild(form);
+      box.scrollIntoView({ block: 'start' });
+    }
+
+    // ------------------------------------------------------------------
+    async function loadAll() {
+      const listBox = document.getElementById('ingredient-list');
+      window.showLoading(listBox);
+
+      let resI, resA, dataI, dataA;
+      try {
+        [resI, resA] = await Promise.all([
+          fetch('/api/ingredients'), fetch('/api/allergens')
+        ]);
+        dataI = await resI.json();
+        dataA = await resA.json();
+      } catch {
+        window.showLoadError(listBox);
+        return;
+      }
+
+      if (!resI.ok) {
+        window.showLoadError(listBox);
+        window.showMessage(dataI.error || 'Could not load the ingredients.', 'error');
+        return;
+      }
+      if (!resA.ok) {
+        window.showMessage(dataA.error || 'Could not load the allergens.', 'error');
+        return;
+      }
+      ingredients = dataI;
+      allergens = dataA;
+      drawAllergens();
+      drawList();
+    }
+
+    // The "what I paid" helper: price of one use unit = money / quantity.
+    function fillUnitPrice() {
+      const unit = document.getElementById('a-kind').value;
+      const paid = Number(document.getElementById('a-paid').value);
+      const qty = Number(document.getElementById('a-qty').value);
+      if (!(paid >= 0) || !(qty > 0)) {
+        window.showMessage('Type what you paid and how many ' +
+          UNIT_WORD_PLURAL[unit] + ' you got.', 'error');
+        return;
+      }
+      const each = paid / qty;
+      document.getElementById('a-cost').value = each.toFixed(4);
+      window.showMessage('One ' + UNIT_WORD[unit] + ' costs ' + unitPrice(each) +
+        '. Check the other fields, then add the ingredient.', 'success');
+    }
+
+    // The kind decides the unit. One choice, one place.
+    function drawUnitWords() {
+      const unit = document.getElementById('a-kind').value;
+      document.querySelectorAll('.unit-word').forEach(n => {
+        n.textContent = UNIT_WORD[unit];
+      });
+      document.querySelectorAll('.unit-word-plural').forEach(n => {
+        n.textContent = UNIT_WORD_PLURAL[unit];
+      });
+      document.getElementById('a-reorder-unit').textContent =
+        'The reorder level is in ' + UNIT_WORD_PLURAL[unit] +
+        '. Leave it at 0 if you do not want a warning.';
+    }
+
+    document.getElementById('a-kind').addEventListener('change', drawUnitWords);
+
+    document.getElementById('a-helper-toggle').addEventListener('click', (e) => {
+      const box = document.getElementById('a-paid-box');
+      const open = box.hidden;
+      box.hidden = !open;
+      e.currentTarget.setAttribute('aria-expanded', String(open));
+      if (open) document.getElementById('a-paid').focus();
+    });
+
+    document.getElementById('a-calc').addEventListener('click', fillUnitPrice);
+    drawUnitWords();
+
+    document.getElementById('add-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const button = e.target.querySelector('button[type="submit"]');
+      await window.withBusy(button, 'Adding…', async () => {
+        const r = await send('POST', '/api/ingredients', {
+          name: document.getElementById('a-name').value,
+          unit: document.getElementById('a-kind').value,
+          reorder_level: Number(document.getElementById('a-reorder').value),
+          unit_cost: Number(document.getElementById('a-cost').value)
+        });
+        say(r.data);
+        if (r.ok) {
+          e.target.reset();
+          document.getElementById('a-reorder').value = '0';
+          document.getElementById('a-cost').value = '0';
+          document.getElementById('a-paid-box').hidden = true;
+          document.getElementById('a-helper-toggle').setAttribute('aria-expanded', 'false');
+          drawUnitWords();
+          loadAll();
+        }
+      });
+    });
+
+    document.getElementById('allergen-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const button = e.target.querySelector('button[type="submit"]');
+      await window.withBusy(button, 'Adding…', async () => {
+        const r = await send('POST', '/api/allergens',
+          { name: document.getElementById('al-name').value });
+        say(r.data);
+        if (r.ok) {
+          e.target.reset();
+          loadAll();
+        }
+      });
+    });
+
+    (async () => {
+      // Start the lists with the account check, not after it.
+      const first = loadAll();
+      me = await window.mePromise;
+      if (!me) return;
+      if (me.role === 'customer') {
+        document.querySelector('h1').textContent = 'Ingredients is for staff accounts';
+        window.showMessage('Ask the shop if you want to know what is in a dessert.', 'info');
+        document.querySelectorAll('.section, .quick-nav, .page-head p')
+          .forEach(n => { n.hidden = true; });
+        return;
+      }
+      await first;
+    })();
+  </script>
+</body>
+</html>

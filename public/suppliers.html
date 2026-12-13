@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Suppliers · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header id="auth-bar"></header>
+  <script src="/auth.js"></script>
+
+  <main id="main">
+    <div class="page-head">
+      <h1>Suppliers</h1>
+      <p>Who the shop buys ingredients from. A supplier with purchases is never
+        deleted: an admin switches it off instead.</p>
+    </div>
+    <p id="message"></p>
+
+    <nav class="quick-nav" aria-label="On this page">
+      <a href="#add">Add a supplier</a>
+      <a href="#list">Supplier list</a>
+      <a href="#editor" id="editor-link" hidden>Editing a supplier</a>
+    </nav>
+
+    <section class="section" id="add" aria-labelledby="add-title">
+      <details class="panel">
+        <summary id="add-title">Add a supplier</summary>
+        <form id="add-form" class="form-grid">
+          <label class="span-2">Name
+            <input id="s-name" placeholder="e.g. Public Market Nuts" maxlength="100" required>
+          </label>
+          <label>Phone (optional)
+            <input id="s-phone" placeholder="e.g. 0917 123 4567" maxlength="30">
+          </label>
+          <label>Notes (optional)
+            <input id="s-notes" placeholder="e.g. delivers on Mondays" maxlength="255">
+          </label>
+          <p class="span-2">
+            <button type="submit">Add supplier</button>
+          </p>
+        </form>
+      </details>
+    </section>
+
+    <section class="section" id="list" aria-labelledby="list-title">
+      <div class="section-head">
+        <h2 id="list-title">Supplier list</h2>
+        <p class="hint">Press Edit on a row to change that supplier.</p>
+      </div>
+      <div id="supplier-list"></div>
+    </section>
+
+    <section class="section" id="editor" aria-labelledby="editor-title" hidden>
+      <div class="panel">
+        <div class="section-head">
+          <h2 id="editor-title">Editing a supplier</h2>
+          <button type="button" class="btn-quiet" id="editor-close">Close</button>
+        </div>
+        <div id="editor-body"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const msg = document.getElementById('message');
+    let me = null;
+    let suppliers = [];
+
+    const el = (tag, text) => {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    function add(box, tag, text) {
+      const node = el(tag, text);
+      box.appendChild(node);
+      return node;
+    }
+    function send(method, url, body) {
+      return fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      }).then(async r => ({ ok: r.ok, data: await r.json() }));
+    }
+
+    // The list is a table of facts. Changing one supplier happens in its own
+    // place below, so the page is not a wall of open forms.
+    function drawList() {
+      const box = document.getElementById('supplier-list');
+      box.textContent = '';
+      if (suppliers.length === 0) {
+        const p = el('p', 'No suppliers yet. Add one before you record a purchase.');
+        p.className = 'empty';
+        box.appendChild(p);
+        return;
+      }
+
+      const table = el('table');
+      const head = el('tr');
+      ['Name', 'Phone', 'Notes', 'Purchases', 'State', ''].forEach(h =>
+        head.appendChild(el('th', h)));
+      table.appendChild(head);
+
+      suppliers.forEach(s => {
+        const row = el('tr');
+        row.appendChild(el('td', s.name));
+        row.appendChild(el('td', s.phone || '—'));
+        row.appendChild(el('td', s.notes || '—'));
+        row.appendChild(el('td', String(s.purchases)));
+        row.appendChild(el('td', s.is_active ? 'active' : 'switched off'));
+
+        const cell = el('td');
+        const edit = el('button', 'Edit');
+        edit.type = 'button';
+        edit.className = 'btn-quiet';
+        edit.addEventListener('click', () => openEditor(s.supplier_id));
+        cell.appendChild(edit);
+        row.appendChild(cell);
+        table.appendChild(row);
+      });
+      box.appendChild(table);
+    }
+
+    function openEditor(id) {
+      const s = suppliers.find(x => x.supplier_id === id);
+      if (!s) return;
+
+      const section = document.getElementById('editor');
+      section.hidden = false;
+      document.getElementById('editor-link').hidden = false;
+      document.getElementById('editor-title').textContent = 'Editing ' + s.name;
+
+      const body = document.getElementById('editor-body');
+      body.textContent = '';
+
+      const form = el('form');
+      form.className = 'form-grid';
+
+      const name = el('input');
+      name.value = s.name;
+      name.maxLength = 100;
+      name.setAttribute('aria-label', 'Name of ' + s.name);
+      const nameLabel = el('label', 'Name');
+      nameLabel.appendChild(name);
+
+      const phone = el('input');
+      phone.value = s.phone || '';
+      phone.maxLength = 30;
+      phone.placeholder = 'Phone (optional)';
+      phone.setAttribute('aria-label', 'Phone of ' + s.name);
+      const phoneLabel = el('label', 'Phone');
+      phoneLabel.appendChild(phone);
+
+      const notes = el('input');
+      notes.value = s.notes || '';
+      notes.maxLength = 255;
+      notes.placeholder = 'Notes (optional)';
+      notes.setAttribute('aria-label', 'Notes about ' + s.name);
+      const notesLabel = el('label', 'Notes');
+      notesLabel.appendChild(notes);
+
+      const save = el('button', 'Save changes');
+      save.type = 'submit';
+
+      form.append(nameLabel, phoneLabel, notesLabel, save);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await window.withBusy(save, 'Saving…', async () => {
+          const r = await send('PUT', '/api/suppliers/' + s.supplier_id, {
+            name: name.value,
+            phone: phone.value,
+            notes: notes.value
+          });
+          if (r.ok) {
+            window.showMessage(r.data.message || 'Saved.', 'success');
+            loadAll();
+            openEditor(s.supplier_id);
+          } else {
+            window.showMessage(r.data.error || 'Could not save.', 'error');
+          }
+        });
+      });
+      body.appendChild(form);
+
+      if (me && me.role === 'admin') {
+        const line = el('p');
+        line.className = 'hint';
+        line.append('A supplier with purchases is kept, so it can only be switched off. ');
+        const toggle = el('button', s.is_active ? 'Switch off this supplier' : 'Switch on this supplier');
+        toggle.type = 'button';
+        toggle.className = 'btn-quiet';
+        toggle.addEventListener('click', async () => {
+          await window.withBusy(toggle, 'Saving…', async () => {
+            const r = await send('PUT', '/api/suppliers/' + s.supplier_id,
+              { is_active: !s.is_active });
+            if (r.ok) {
+              window.showMessage(r.data.message || 'Saved.', 'success');
+              loadAll();
+              openEditor(s.supplier_id);
+            } else {
+              window.showMessage(r.data.error || 'Could not save.', 'error');
+            }
+          });
+        });
+        body.append(line, toggle);
+      }
+
+      section.scrollIntoView({ block: 'start' });
+      name.focus();
+    }
+
+    function closeEditor() {
+      document.getElementById('editor').hidden = true;
+      document.getElementById('editor-link').hidden = true;
+      document.getElementById('editor-body').textContent = '';
+    }
+
+    document.getElementById('editor-close').addEventListener('click', closeEditor);
+
+    async function loadAll() {
+      const box = document.getElementById('supplier-list');
+      window.showLoading(box);
+
+      let res, data;
+      try {
+        res = await fetch('/api/suppliers');
+        data = await res.json();
+      } catch {
+        window.showLoadError(box);
+        return;
+      }
+      if (!res.ok) {
+        window.showLoadError(box);
+        window.showMessage(data.error || 'Could not load the suppliers.', 'error');
+        return;
+      }
+      suppliers = data;
+      drawList();
+    }
+
+    document.getElementById('add-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const button = e.target.querySelector('button[type="submit"]');
+      await window.withBusy(button, 'Adding…', async () => {
+        const r = await send('POST', '/api/suppliers', {
+          name: document.getElementById('s-name').value,
+          phone: document.getElementById('s-phone').value,
+          notes: document.getElementById('s-notes').value
+        });
+        if (r.ok) {
+          window.showMessage(r.data.message || 'Supplier added.', 'success');
+          e.target.reset();
+          loadAll();
+        } else {
+          window.showMessage(r.data.error || 'Could not add the supplier.', 'error');
+        }
+      });
+    });
+
+    (async () => {
+      const first = loadAll();
+      me = await window.mePromise;
+      if (!me) return;
+      if (me.role === 'customer') {
+        document.querySelector('h1').textContent = 'Suppliers is for staff accounts';
+        window.showMessage('Ask the shop where it buys its ingredients.', 'info');
+        document.querySelectorAll('.section, .quick-nav, .page-head p').forEach(n => {
+          n.hidden = true;
+        });
+        return;
+      }
+      await first;
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,928 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recipes · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header id="auth-bar"></header>
+  <script src="/auth.js"></script>
+  <script src="/units.js"></script>
+
+  <main id="main">
+    <div class="page-head">
+      <h1>Recipes and allergens</h1>
+      <p>A base is the usual list of ingredients for a category, with amounts.
+        Make a base once, then copy it into any dessert of that category. The
+        allergens come from these ingredients, so a customer sees them on the
+        menu.</p>
+    </div>
+    <p id="message"></p>
+
+    <nav class="quick-nav" aria-label="On this page">
+      <a href="#questions">Questions from customers</a>
+      <a href="#bases">Base recipes</a>
+      <a href="#desserts-title">Recipes by category</a>
+      <a href="#costs">How a cost is worked out</a>
+    </nav>
+
+    <section class="section" id="questions" aria-labelledby="questions-title">
+      <div class="panel">
+        <div class="section-head">
+          <h2 id="questions-title">Questions from customers</h2>
+          <span class="tag" id="question-count">0 open</span>
+        </div>
+        <p class="hint">A customer can ask about a dessert from the menu. The
+          answer is kept with the question, so the next customer can read it.</p>
+        <div id="question-list"></div>
+      </div>
+    </section>
+
+    <section class="section" id="bases" aria-labelledby="bases-title">
+      <div class="section-head">
+        <h2 id="bases-title">Base recipes</h2>
+        <p class="hint">A base belongs to one category. Add the ingredients the
+          shop already has, with the amount for one base batch. A dessert that
+          copies the base can still change its own amounts.</p>
+      </div>
+
+      <details class="panel" id="new-base" open>
+        <summary><strong>Make a new base</strong></summary>
+        <div id="new-base-form"></div>
+      </details>
+
+      <div id="base-list"></div>
+    </section>
+
+    <section class="section" id="recipes" aria-labelledby="desserts-title">
+      <div class="section-head">
+        <h2 id="desserts-title">Recipes by category</h2>
+        <p class="hint">A dessert with no recipe can start from a base of its
+          category. Add the flavour after the base.</p>
+      </div>
+      <div id="desserts"></div>
+    </section>
+
+    <section class="section" id="costs" aria-labelledby="costs-title">
+      <div class="panel">
+        <h2 id="costs-title">How a cost is worked out</h2>
+        <p>The cost below comes from the price of one use unit of each
+          ingredient: the latest purchase, or the price typed by hand until the
+          first purchase. It is calculated every time and never saved. It never
+          changes an order total.</p>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const msg = document.getElementById('message');
+    let me = null;
+    let ingredients = [];
+    let bases = [];
+    let categories = [];
+
+    const UNIT_WORD = { g: 'gram', ml: 'millilitre', pc: 'piece' };
+    const UNIT_WORD_PLURAL = { g: 'grams', ml: 'millilitres', pc: 'pieces' };
+
+    const el = (tag, text) => {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    function add(box, tag, text) {
+      const node = el(tag, text);
+      box.appendChild(node);
+      return node;
+    }
+    function send(method, url, body) {
+      return fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      }).then(async r => ({ ok: r.ok, data: await r.json() }));
+    }
+
+    function say(data) {
+      let text = data.message || data.error || '';
+      const cleared = data.cleared_desserts;
+      if (Array.isArray(cleared) && cleared.length > 0) {
+        text += ' This change cleared the allergen check for ' +
+          cleared.length + ' dessert' + (cleared.length === 1 ? '' : 's') +
+          ': ' + cleared.join(', ') + '.';
+      }
+      window.showMessage(text, data.error ? 'error' : 'success');
+    }
+
+    function money(value) {
+      const n = Number(value || 0);
+      const fixed = Math.abs(n).toFixed(2);
+      const dot = fixed.indexOf('.');
+      const whole = fixed.slice(0, dot).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      return (n < 0 ? '-₱' : '₱') + whole + fixed.slice(dot);
+    }
+    function unitPrice(value) {
+      const n = Number(value || 0);
+      // Zero is shown as money, with two decimals. Four decimals are only
+      // for a small price that is more than zero.
+      return '₱' + Math.abs(n).toFixed(n === 0 || Math.abs(n) >= 0.01 ? 2 : 4);
+    }
+    function priceFrom(line) {
+      if (line.no_purchase) return 'typed by hand';
+      const s = line.price_source;
+      return 'from purchases' +
+        (s ? ' (' + (s.supplier_name || 'unknown supplier') + ', ' + s.purchased_on + ')' : '');
+    }
+
+    function allergenLine(box, allergens) {
+      const line = el('p');
+      line.append('Contains: ' +
+        (allergens.contains.length ? allergens.contains.join(', ') : 'nothing listed'));
+      if (allergens.may_contain.length) {
+        line.append(' · May contain: ' + allergens.may_contain.join(', '));
+      }
+      box.appendChild(line);
+    }
+
+    function ingredientOf(id) {
+      return ingredients.find(i => i.ingredient_id === Number(id)) || null;
+    }
+
+    function ingredientSelect(chosen) {
+      const select = el('select');
+      select.setAttribute('aria-label', 'Ingredient');
+      ingredients.filter(i => i.is_active).forEach(i => {
+        const o = el('option', i.name + ' (' + UNIT_WORD_PLURAL[i.unit] + ')');
+        o.value = i.ingredient_id;
+        if (chosen && Number(chosen) === i.ingredient_id) o.selected = true;
+        select.appendChild(o);
+      });
+      return select;
+    }
+
+    // A unit choice: the saved unit, and its big form (g and kg, ml and L).
+    function unitSelect(baseUnit) {
+      const select = el('select');
+      select.setAttribute('aria-label', 'Unit of the amount');
+      window.unitChoices(baseUnit).forEach(c => {
+        const o = el('option', c.label);
+        o.value = c.unit;
+        select.appendChild(o);
+      });
+      return select;
+    }
+
+    // "1.5 kg" for a big amount, "250 g" for a small one.
+    function amountLabel(value, unit) {
+      return window.amountText(value, unit);
+    }
+
+    // ------------------------------------------------------------------
+    // Customer questions
+    // ------------------------------------------------------------------
+    async function loadQuestions() {
+      const box = document.getElementById('question-list');
+      window.showLoading(box);
+
+      let res, rows;
+      try {
+        res = await fetch('/api/allergen-questions', { cache: 'no-store' });
+        rows = await res.json();
+      } catch {
+        window.showLoadError(box);
+        return;
+      }
+      box.textContent = '';
+
+      if (!res.ok) {
+        window.showLoadError(box);
+        window.showMessage(rows.error || 'Could not load the questions.', 'error');
+        return;
+      }
+
+      const open = rows.filter(q => !q.answer);
+      document.getElementById('question-count').textContent = open.length + ' open';
+
+      if (rows.length === 0) {
+        const p = el('p', 'No questions yet. A customer can ask from the menu.');
+        p.className = 'empty';
+        box.appendChild(p);
+        return;
+      }
+
+      rows.forEach(q => {
+        const card = el('div');
+        card.className = 'card';
+
+        const title = el('p');
+        title.append('About ' + q.dessert_name + ' · ');
+        const who = el('span', q.customer_name + ' · ' +
+          new Date(q.created_at).toLocaleString());
+        who.className = 'muted';
+        title.appendChild(who);
+        card.appendChild(title);
+
+        card.appendChild(el('p', '“' + q.question + '”'));
+
+        if (q.answer) {
+          const answer = el('p');
+          answer.className = 'message message-success';
+          answer.append('Answer: ' + q.answer);
+          card.appendChild(answer);
+          const meta = el('p', 'Answered by ' +
+            (q.answered_by_name || 'staff') +
+            (q.answered_at ? ' on ' + new Date(q.answered_at).toLocaleString() : ''));
+          meta.className = 'hint';
+          card.appendChild(meta);
+          box.appendChild(card);
+          return;
+        }
+
+        const form = el('form');
+        form.className = 'toolbar';
+        const input = el('input');
+        input.placeholder = 'Type the answer for the customer';
+        input.maxLength = 1000;
+        input.required = true;
+        input.setAttribute('aria-label', 'Answer to the question about ' + q.dessert_name);
+        const sendBtn = el('button', 'Send answer');
+        sendBtn.type = 'submit';
+        form.append(input, sendBtn);
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          await window.withBusy(sendBtn, 'Saving…', async () => {
+            const r = await send('POST',
+              '/api/allergen-questions/' + q.question_id + '/answer',
+              { answer: input.value });
+            say(r.data);
+            if (r.ok) {
+              loadQuestions();
+              loadPage();
+            }
+          });
+        });
+        card.appendChild(form);
+        box.appendChild(card);
+      });
+    }
+
+    // ------------------------------------------------------------------
+    // Base recipes
+    // ------------------------------------------------------------------
+
+    // One ingredient line of a base form. The amount is typed in the small
+    // unit or in the big one; the page saves it in the small unit.
+    function baseRow(saved) {
+      const item = el('div');
+      item.className = 'base-item';
+      item.dataset.role = 'base-row';
+
+      const row = el('div');
+      row.className = 'base-row';
+
+      const select = ingredientSelect(saved && saved.ingredient_id);
+      select.className = 'base-ing';
+      const qty = el('input');
+      qty.className = 'base-qty';
+      qty.type = 'number';
+      qty.min = '0.001';
+      qty.step = '0.001';
+      qty.required = true;
+      qty.placeholder = 'Amount';
+      qty.setAttribute('aria-label', 'Amount of this ingredient');
+      if (saved) qty.value = saved.quantity;
+
+      const chosen = ingredientOf(select.value);
+      const baseUnit = chosen ? chosen.unit : 'g';
+      const unit = unitSelect(baseUnit);
+      unit.className = 'base-unit';
+      const note = el('p', '');
+      note.className = 'hint base-note';
+
+      function refreshUnit() {
+        const now = ingredientOf(select.value);
+        const nowUnit = now ? now.unit : 'g';
+        unit.textContent = '';
+        window.unitChoices(nowUnit).forEach(c => {
+          const o = el('option', c.label);
+          o.value = c.unit;
+          unit.appendChild(o);
+        });
+        drawNote();
+      }
+      function drawNote() {
+        const now = ingredientOf(select.value);
+        note.textContent = now
+          ? window.amountNote(qty.value, unit.value, now.unit)
+          : '';
+      }
+
+      select.addEventListener('change', refreshUnit);
+      unit.addEventListener('change', drawNote);
+      qty.addEventListener('input', drawNote);
+      if (saved) refreshUnit();
+      drawNote();
+
+      const rm = el('button', 'Remove');
+      rm.type = 'button';
+      rm.className = 'btn-danger btn-small';
+      rm.addEventListener('click', () => item.remove());
+
+      row.append(select, qty, unit, rm);
+      item.append(row, note);
+      return item;
+    }
+
+    function readBaseRows(wrap) {
+      const items = [];
+      let problem = '';
+      wrap.querySelectorAll('[data-role="base-row"]').forEach(item => {
+        if (problem) return;
+        const select = item.querySelector('.base-ing');
+        const qty = item.querySelector('.base-qty');
+        const unit = item.querySelector('.base-unit');
+        const chosen = ingredientOf(select.value);
+        if (!chosen) {
+          problem = 'Choose an ingredient for every line.';
+          return;
+        }
+        const quantity = window.toBaseUnit(qty.value, unit.value, chosen.unit);
+        if (!(quantity > 0)) {
+          problem = 'Type an amount for ' + chosen.name + '.';
+          return;
+        }
+        items.push({ ingredient_id: chosen.ingredient_id, quantity });
+      });
+      return { items, problem };
+    }
+
+    function baseForm(saved) {
+      const form = el('form');
+      form.className = 'form-grid';
+
+      const catLabel = el('label', 'Category');
+      const catSelect = el('select');
+      catSelect.required = true;
+      categories.forEach(c => {
+        const o = el('option', c.name);
+        o.value = c.category_id;
+        if (saved && Number(saved.category_id) === c.category_id) o.selected = true;
+        catSelect.appendChild(o);
+      });
+      catLabel.appendChild(catSelect);
+
+      const nameLabel = el('label', 'Name of the base');
+      const name = el('input');
+      name.type = 'text';
+      name.maxLength = 100;
+      name.required = true;
+      name.placeholder = 'For example Cake base';
+      if (saved) name.value = saved.name;
+      nameLabel.appendChild(name);
+
+      const rowsTitle = el('p', 'Ingredients of this base');
+      rowsTitle.className = 'hint span-2';
+
+      const rows = el('div');
+      rows.className = 'stack span-2';
+
+      const addRow = el('button', 'Add another ingredient');
+      addRow.type = 'button';
+      addRow.className = 'btn-quiet';
+      addRow.addEventListener('click', () => rows.appendChild(baseRow(null)));
+
+      const save = el('button', saved ? 'Save this base' : 'Save the new base');
+      save.type = 'submit';
+
+      // The buttons sit on their own line under the ingredient rows.
+      const actions = el('div');
+      actions.className = 'toolbar span-2';
+      actions.append(addRow, save);
+
+      form.append(catLabel, nameLabel, rowsTitle, rows, actions);
+      form.classList.add('span-2');
+
+      if (saved) {
+        saved.items.forEach(i => rows.appendChild(baseRow(i)));
+      } else {
+        rows.appendChild(baseRow(null));
+      }
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!catSelect.value) {
+          window.showMessage('Choose a category first.', 'error');
+          return;
+        }
+        const read = readBaseRows(rows);
+        if (read.problem) {
+          window.showMessage(read.problem, 'error');
+          return;
+        }
+        if (read.items.length === 0) {
+          window.showMessage('Add at least one ingredient to the base.', 'error');
+          return;
+        }
+
+        await window.withBusy(save, 'Saving…', async () => {
+          const body = {
+            category_id: Number(catSelect.value),
+            name: name.value,
+            items: read.items
+          };
+          const r = saved
+            ? await send('PUT', '/api/base-recipes/' + saved.base_id, body)
+            : await send('POST', '/api/base-recipes', body);
+          say(r.data);
+          if (r.ok) {
+            if (!saved) form.reset();
+            loadPage();
+          }
+        });
+      });
+
+      return form;
+    }
+
+    function drawBases() {
+      const box = document.getElementById('base-list');
+      box.textContent = '';
+      document.getElementById('new-base-form').replaceChildren(baseForm(null));
+
+      if (!categories.length) {
+        const p = el('p', 'The menu has no categories yet. Add one on the menu admin page.');
+        p.className = 'empty';
+        box.appendChild(p);
+        return;
+      }
+
+      if (bases.length === 0) {
+        const p = el('p', 'No base recipes yet. Make the first one above.');
+        p.className = 'empty';
+        box.appendChild(p);
+        return;
+      }
+
+      const byCategory = new Map();
+      bases.forEach(b => {
+        if (!byCategory.has(b.category)) byCategory.set(b.category, []);
+        byCategory.get(b.category).push(b);
+      });
+
+      byCategory.forEach((list, categoryName) => {
+        const group = el('section');
+        group.className = 'section';
+        add(group, 'h3', categoryName);
+        box.appendChild(group);
+
+        list.forEach(base => {
+          const card = el('div');
+          card.className = 'card';
+
+          const title = el('h4', base.name);
+          const tag = el('span', base.items.length + ' ingredient' +
+            (base.items.length === 1 ? '' : 's'));
+          tag.className = 'tag';
+          title.append(' · ', tag);
+          card.appendChild(title);
+
+          const line = el('p', base.items.length
+            ? base.items.map(i => i.name + ' · ' + amountLabel(i.quantity, i.unit)).join(' | ')
+            : 'No ingredients yet.');
+          line.className = base.items.length ? '' : 'warning';
+          card.appendChild(line);
+
+          const edit = el('details');
+          edit.className = 'subsection';
+          edit.appendChild(el('summary', 'Edit this base'));
+          edit.appendChild(baseForm(base));
+
+          const use = el('button', 'Remove this base');
+          use.type = 'button';
+          use.className = 'btn-danger btn-small';
+          use.addEventListener('click', async () => {
+            const yes = await window.confirmAction({
+              title: 'Remove ' + base.name + '?',
+              body: 'The base leaves the list. Desserts that copied it keep their ingredients.',
+              ok: 'Yes, remove the base',
+              danger: true
+            });
+            if (!yes) return;
+            const r = await send('DELETE', '/api/base-recipes/' + base.base_id);
+            say(r.data);
+            if (r.ok) loadPage();
+          });
+
+          // The remove button waits inside the edit panel, so a stray click
+          // on the card cannot delete a base.
+          const removeRow = el('div');
+          removeRow.className = 'toolbar';
+          removeRow.appendChild(use);
+          edit.appendChild(removeRow);
+
+          card.appendChild(edit);
+          group.appendChild(card);
+        });
+      });
+    }
+
+    // ------------------------------------------------------------------
+    // One dessert card
+    // ------------------------------------------------------------------
+    async function drawDessert(section, dessert) {
+      window.showLoading(section);
+
+      let res, data;
+      try {
+        res = await fetch('/api/desserts/' + dessert.dessert_id + '/recipe', { cache: 'no-store' });
+        data = await res.json();
+      } catch {
+        window.showLoadError(section);
+        return;
+      }
+      section.textContent = '';
+
+      if (!res.ok) {
+        window.showLoadError(section);
+        window.showMessage(data.error || 'Could not load this recipe.', 'error');
+        return;
+      }
+
+      const title = el('h3', dessert.name);
+      section.appendChild(title);
+      const tag = el('span', dessert.category);
+      tag.className = 'tag';
+      title.append(' ');
+      title.appendChild(tag);
+
+      const intro = el('p');
+      intro.className = 'hint';
+      intro.textContent = 'Recipe of ' + dessert.name +
+        ' · category: ' + dessert.category;
+      section.appendChild(intro);
+
+      allergenLine(section, data.allergens);
+
+      if (data.items.length === 0) {
+        const none = el('p', 'No ingredients yet. Start from a base of ' +
+          dessert.category + ' below, or add one line at a time.');
+        none.className = 'warning';
+        section.appendChild(none);
+      }
+
+      // The bases of this category. A dessert only copies a base of its own
+      // category, so its recipe cannot mix two kinds of dessert.
+      const options = bases.filter(b => Number(b.category_id) === Number(dessert.category_id));
+      const details = el('details');
+      details.className = 'subsection';
+      const summary = el('summary',
+        options.length
+          ? 'Copy a base of ' + dessert.category + ' (' + options.length + ')'
+          : 'Base recipes for ' + dessert.category);
+      details.appendChild(summary);
+
+      if (options.length === 0) {
+        const p = el('p');
+        p.className = 'hint';
+        p.append('There is no base for ' + dessert.category +
+          ' yet. Make one in ');
+        const jump = el('a', 'Base recipes');
+        jump.href = '#bases';
+        p.appendChild(jump);
+        p.append(' above, then come back.');
+        details.appendChild(p);
+        section.appendChild(details);
+      } else {
+        const form = el('form');
+        form.className = 'toolbar';
+        const select = el('select');
+        select.setAttribute('aria-label', 'Base to copy into ' + dessert.name);
+        options.forEach(b => {
+          const o = el('option', b.name + ' · ' + b.items.length + ' ingredient' +
+            (b.items.length === 1 ? '' : 's'));
+          o.value = b.base_id;
+          select.appendChild(o);
+        });
+
+        const use = el('button', 'Add these ingredients');
+        use.type = 'submit';
+        form.append(select, use);
+
+        const hint = el('p', 'A line that is already in the recipe keeps its own amount.');
+        hint.className = 'hint';
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          await window.withBusy(use, 'Adding…', async () => {
+            const r = await send('POST',
+              '/api/desserts/' + dessert.dessert_id + '/base-recipe',
+              { base_id: Number(select.value) });
+            say(r.data);
+            if (r.ok) loadPage();
+          });
+        });
+        details.append(form, hint);
+        section.appendChild(details);
+      }
+
+      if (data.items.length > 0) {
+        const ul = el('ul');
+        data.items.forEach(line => {
+          const li = el('li');
+          li.className = 'recipe-line';
+
+          const head = el('div');
+          head.className = 'recipe-line-head';
+
+          const qty = el('input');
+          qty.type = 'number';
+          qty.min = '0.001';
+          qty.step = '0.001';
+          qty.value = line.quantity;
+          qty.setAttribute('aria-label', 'Quantity of ' + line.name +
+            ' in ' + UNIT_WORD_PLURAL[line.unit]);
+
+          const note = el('span',
+            window.amountText(line.quantity, line.unit) !== Number(line.quantity) + ' ' + line.unit
+              ? ' = ' + window.amountText(line.quantity, line.unit)
+              : '');
+          note.className = 'hint';
+          qty.addEventListener('input', () => {
+            const text = window.amountText(qty.value, line.unit);
+            note.textContent = text === Number(qty.value) + ' ' + line.unit ? '' : ' = ' + text;
+          });
+
+          const save = el('button', 'Save');
+          save.type = 'button';
+          save.className = 'btn-quiet';
+          save.addEventListener('click', async () => {
+            await window.withBusy(save, 'Saving…', async () => {
+              const r = await send('PATCH',
+                '/api/desserts/' + dessert.dessert_id + '/recipe/' + line.ingredient_id,
+                { quantity: Number(qty.value) });
+              say(r.data);
+              if (r.ok) loadPage();
+            });
+          });
+
+          const askRemove = async () => {
+            const yes = await window.confirmAction({
+              title: 'Remove ' + line.name + '?',
+              body: 'The line leaves the recipe of ' + dessert.name +
+                '. The allergen list must be confirmed again.',
+              ok: 'Yes, remove the line',
+              danger: true
+            });
+            if (!yes) return;
+            await window.withBusy(rm, 'Removing…', async () => {
+              const r = await send('DELETE',
+                '/api/desserts/' + dessert.dessert_id + '/recipe/' + line.ingredient_id);
+              say(r.data);
+              if (r.ok) loadPage();
+            });
+          };
+
+          const rm = el('button', 'Remove');
+          rm.type = 'button';
+          rm.className = 'btn-danger';
+          rm.addEventListener('click', askRemove);
+
+          head.append(el('strong', line.name), qty,
+            el('span', UNIT_WORD_PLURAL[line.unit]), note, save, rm);
+
+          const cost = el('p',
+            line.has_cost
+              ? money(line.line_cost) + ' (' + unitPrice(line.unit_cost) +
+                ' per ' + UNIT_WORD[line.unit] + ', ' + priceFrom(line) + ')'
+              : 'no cost yet (' + priceFrom(line) + ')');
+          cost.className = 'recipe-cost';
+
+          li.append(head, cost);
+          ul.appendChild(li);
+        });
+        section.appendChild(ul);
+      }
+
+      add(section, 'p', 'Recipe cost of the base recipe: ' + money(data.recipe_cost));
+      const fromPurchases = data.items.filter(l => !l.no_purchase).length;
+      if (data.items.length > 0) {
+        add(section, 'p', 'Cost from purchases on ' + fromPurchases + ' of ' +
+          data.items.length + (data.items.length === 1 ? ' line' : ' lines') +
+          (fromPurchases === data.items.length
+            ? ' - all of them.'
+            : '; the rest is typed by hand.'));
+      }
+      if (data.items.length > 0 && data.items.some(l => !l.has_cost)) {
+        add(section, 'p', 'A line with "no cost yet" counts as ' + money(0) + '.');
+      }
+      if (data.sizes.length > 0) {
+        const table = el('table');
+        const head = el('tr');
+        ['Size', 'Price', 'Cost', 'Margin', 'Margin %'].forEach((h, at) => {
+          const th = el('th', h);
+          if (at > 0) th.className = 'money';
+          head.appendChild(th);
+        });
+        table.appendChild(head);
+        data.sizes.forEach(s => {
+          const row = el('tr');
+          row.appendChild(el('td', s.label + (s.is_available ? '' : ' · unavailable')));
+          [money(s.price), money(s.cost), money(s.margin),
+            s.margin_percent === null ? 'no price' : Number(s.margin_percent).toFixed(2) + '%'
+          ].forEach(v => {
+            const td = el('td', v);
+            td.className = 'money';
+            row.appendChild(td);
+          });
+          table.appendChild(row);
+        });
+        section.appendChild(table);
+      }
+
+      const addBox = el('details');
+      addBox.className = 'subsection';
+      addBox.appendChild(el('summary', 'Add another ingredient to ' + dessert.name));
+
+      const form = el('form');
+      form.className = 'toolbar';
+      const select = ingredientSelect(null);
+      select.setAttribute('aria-label', 'Ingredient to add to ' + dessert.name);
+
+      const qty = el('input');
+      qty.type = 'number';
+      qty.min = '0.001';
+      qty.step = '0.001';
+      qty.placeholder = 'Amount for the base recipe';
+      qty.required = true;
+      qty.style.width = '9rem';
+      qty.setAttribute('aria-label', 'Amount');
+
+      const unit = unitSelect('g');
+      const note = el('span', '');
+      note.className = 'hint';
+
+      function refreshUnit() {
+        const chosen = ingredientOf(select.value);
+        const baseUnit = chosen ? chosen.unit : 'g';
+        unit.textContent = '';
+        window.unitChoices(baseUnit).forEach(c => {
+          const o = el('option', c.label);
+          o.value = c.unit;
+          unit.appendChild(o);
+        });
+        drawNote();
+      }
+      function drawNote() {
+        const chosen = ingredientOf(select.value);
+        note.textContent = chosen ? window.amountNote(qty.value, unit.value, chosen.unit) : '';
+      }
+      select.addEventListener('change', refreshUnit);
+      unit.addEventListener('change', drawNote);
+      qty.addEventListener('input', drawNote);
+      refreshUnit();
+
+      const btn = el('button', 'Add line');
+      btn.type = 'submit';
+      form.append(select, qty, unit, note, btn);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const chosen = ingredientOf(select.value);
+        if (!chosen) {
+          window.showMessage('Choose an ingredient first.', 'error');
+          return;
+        }
+        const quantity = window.toBaseUnit(qty.value, unit.value, chosen.unit);
+        if (!(quantity > 0)) {
+          window.showMessage('Type an amount for ' + chosen.name + '.', 'error');
+          return;
+        }
+        await window.withBusy(btn, 'Adding…', async () => {
+          const r = await send('POST', '/api/desserts/' + dessert.dessert_id + '/recipe', {
+            ingredient_id: chosen.ingredient_id,
+            quantity
+          });
+          say(r.data);
+          if (r.ok) loadPage();
+        });
+      });
+      addBox.appendChild(form);
+      section.appendChild(addBox);
+    }
+
+    async function loadPage() {
+      const box = document.getElementById('desserts');
+      const baseBox = document.getElementById('base-list');
+      window.showLoading(box);
+
+      let menuRes, cats, baseRes, baseRows;
+      try {
+        [menuRes, baseRes] = await Promise.all([
+          fetch('/api/menu', { cache: 'no-store' }),
+          fetch('/api/base-recipes', { cache: 'no-store' })
+        ]);
+        cats = await menuRes.json();
+        baseRows = await baseRes.json();
+      } catch {
+        window.showLoadError(box);
+        window.showLoadError(baseBox);
+        return;
+      }
+      box.textContent = '';
+
+      if (!menuRes.ok) {
+        window.showLoadError(box);
+        window.showMessage(cats.error || 'Could not load the menu.', 'error');
+        return;
+      }
+      if (!baseRes.ok) {
+        window.showLoadError(baseBox);
+        window.showMessage(baseRows.error || 'Could not load the base recipes.', 'error');
+      } else {
+        bases = baseRows;
+      }
+
+      categories = cats.map(c => ({ category_id: c.category_id, name: c.name }));
+      drawBases();
+
+      if (cats.length === 0) {
+        const p = el('p', 'The menu has no desserts yet. Add one on the menu admin page.');
+        p.className = 'empty';
+        box.appendChild(p);
+        return;
+      }
+
+      const cards = [];
+      cats.forEach(c => {
+        const group = el('section');
+        group.className = 'section';
+        const head = el('h3', c.name + ' ');
+        const tag = el('span', c.desserts.length + ' dessert' +
+          (c.desserts.length === 1 ? '' : 's'));
+        tag.className = 'tag';
+        head.appendChild(tag);
+        group.appendChild(head);
+        box.appendChild(group);
+
+        if (c.desserts.length === 0) {
+          add(group, 'p', 'No desserts in this category yet.').className = 'hint';
+          return;
+        }
+        c.desserts.forEach(d => {
+          const section = el('section');
+          section.className = 'card';
+          group.appendChild(section);
+          cards.push({
+            section,
+            dessert: { ...d, category: c.name, category_id: c.category_id }
+          });
+        });
+      });
+
+      await Promise.all(cards.map(c => drawDessert(c.section, c.dessert)));
+    }
+
+    (async () => {
+      me = await window.mePromise;
+      if (!me) return;
+      if (me.role === 'customer') {
+        const heading = document.querySelector('h1');
+        heading.textContent = 'Recipes is for staff accounts';
+        window.showMessage('The menu shows what each dessert contains.', 'info');
+        document.querySelectorAll('.section, .quick-nav, .page-head p')
+          .forEach(n => { n.hidden = true; });
+        return;
+      }
+
+      window.showLoading(document.getElementById('desserts'));
+
+      let res, data;
+      try {
+        res = await fetch('/api/ingredients', { cache: 'no-store' });
+        data = await res.json();
+      } catch {
+        window.showLoadError(document.getElementById('desserts'));
+        return;
+      }
+      if (!res.ok) {
+        window.showLoadError(document.getElementById('desserts'));
+        window.showMessage(data.error || 'Could not load the ingredients.', 'error');
+        return;
+      }
+      ingredients = data;
+      loadQuestions();
+      loadPage();
+    })();
+
+    if (window.onPageShown) {
+      window.onPageShown(() => {
+        if (me && me.role !== 'customer') {
+          loadQuestions();
+          loadPage();
+        }
+      });
+    }
+  </script>
+</body>
+</html>

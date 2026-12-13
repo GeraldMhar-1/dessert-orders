@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Menu · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header id="auth-bar"></header>
+  <script src="/auth.js"></script>
+
+  <main id="main">
+    <h1>Dessert menu</h1>
+    <p id="message"></p>
+    <p>Made in a kitchen that also handles nuts, milk, eggs and wheat. Ask us
+      about anything you cannot eat.</p>
+
+    <div id="menu"></div>
+  </main>
+
+  <script>
+    function addToCart(size, dessert) {
+      const cart = window.readCart();
+      cart.push({
+        size_id: size.size_id,
+        dessert: dessert.name,
+        label: size.label,
+        price: Number(size.price),
+        quantity: 1,
+        note: '',
+        lead_time_days: dessert.lead_time_days
+      });
+      window.writeCart(cart);
+      window.showMessage('Added ' + dessert.name + ' (' + size.label + '). ' +
+        cart.length + (cart.length === 1 ? ' line' : ' lines') + ' in your cart.', 'success');
+      const box = document.getElementById('message');
+      box.append(' ');
+      const link = document.createElement('a');
+      link.href = '/cart.html';
+      link.textContent = 'Go to cart →';
+      box.append(link);
+    }
+
+    function emptyMenu(text, linkText, href) {
+      const box = document.getElementById('menu');
+      box.textContent = '';
+      const p = document.createElement('p');
+      p.className = 'empty';
+      p.append(text + ' ');
+      const a = document.createElement('a');
+      a.href = href;
+      a.textContent = linkText;
+      p.append(a);
+      box.appendChild(p);
+    }
+
+    (async () => {
+      const box = document.getElementById('menu');
+      window.showLoading(box);
+
+      // Ask for the menu and the account at the same time. The menu is the
+      // one thing a customer came for, so it must not wait behind the header.
+      const loaded = fetch('/api/menu')
+        .then(async r => ({ res: r, cats: await r.json() }))
+        .catch(() => null);
+
+      const user = await window.mePromise;
+      if (!user) return;
+
+      const got = await loaded;
+      if (!got) {
+        window.showLoadError(box);
+        return;
+      }
+      const res = got.res;
+      const cats = got.cats;
+
+      box.textContent = '';
+      if (!res.ok) {
+        window.showMessage(cats.error || 'Could not load the menu.', 'error');
+        return;
+      }
+      if (cats.length === 0) {
+        emptyMenu('The menu is empty right now.', 'See your account', '/account.html');
+        return;
+      }
+
+      cats.forEach(c => {
+        const section = document.createElement('section');
+        const h = document.createElement('h2');
+        h.textContent = c.name + (c.is_active ? '' : ' (hidden)');
+        section.appendChild(h);
+
+        c.desserts.forEach(d => {
+          const card = document.createElement('div');
+          card.className = 'card';
+
+          const name = document.createElement('h3');
+          name.textContent = d.name;
+          card.appendChild(name);
+
+          if (d.lead_time_days > 0) {
+            const lead = document.createElement('p');
+            lead.textContent = 'Needs ' + d.lead_time_days +
+              (Number(d.lead_time_days) === 1 ? ' day of notice.' : ' days of notice.');
+            card.appendChild(lead);
+          }
+          if (d.description) {
+            const desc = document.createElement('p');
+            desc.textContent = d.description;
+            card.appendChild(desc);
+          }
+
+          // Allergens come from the recipe and the owner confirms the list.
+          // Never stay silent: a missing list is said out loud.
+          const food = d.allergens || { contains: [], may_contain: [] };
+          const confirmed = d.allergen_confirmed === true;
+          if (!confirmed) {
+            const warn = document.createElement('p');
+            warn.className = 'warning';
+            warn.textContent = 'Allergens not confirmed yet. Please ask before you order.';
+            card.appendChild(warn);
+          }
+          const none = food.contains.length === 0 && food.may_contain.length === 0;
+          if (none) {
+            const line = document.createElement('p');
+            line.textContent = confirmed
+              ? 'No allergens recorded'
+              : 'No allergens recorded yet';
+            card.appendChild(line);
+          } else {
+            const line = document.createElement('p');
+            line.textContent = 'Allergens: ' + food.contains.join(', ') +
+              (food.may_contain.length
+                ? ' · May contain: ' + food.may_contain.join(', ')
+                : '');
+            card.appendChild(line);
+          }
+
+          // What other customers asked, and what the shop said. A confirmed
+          // list is good; a real answer is better.
+          if (d.questions && d.questions.length > 0) {
+            const qbox = document.createElement('div');
+            qbox.className = 'subsection';
+            const head = document.createElement('h4');
+            head.textContent = 'Questions customers asked';
+            qbox.appendChild(head);
+            d.questions.slice(0, 3).forEach(q => {
+              const ask = document.createElement('p');
+              ask.append('Q: ' + q.question);
+              const ans = document.createElement('p');
+              ans.className = 'item-note';
+              ans.append('A: ' + q.answer);
+              qbox.append(ask, ans);
+            });
+            card.appendChild(qbox);
+          }
+
+          // A customer can ask the shop about this dessert. The question goes
+          // to the staff, and the answer comes back on this card.
+          if (user.role === 'customer') {
+            const askBox = document.createElement('div');
+            askBox.className = 'subsection';
+            const askBtn = document.createElement('button');
+            askBtn.type = 'button';
+            askBtn.className = 'btn-quiet';
+            askBtn.textContent = 'Ask about allergens';
+            askBtn.setAttribute('aria-expanded', 'false');
+
+            const form = document.createElement('form');
+            form.hidden = true;
+            const input = document.createElement('input');
+            input.placeholder = 'Your question, e.g. Does this contain nuts?';
+            input.maxLength = 500;
+            input.required = true;
+            input.setAttribute('aria-label', 'Your question about ' + d.name);
+            const sendBtn = document.createElement('button');
+            sendBtn.type = 'submit';
+            sendBtn.textContent = 'Send question';
+            form.append(input, sendBtn);
+
+            askBtn.addEventListener('click', () => {
+              form.hidden = !form.hidden;
+              askBtn.setAttribute('aria-expanded', String(!form.hidden));
+              if (!form.hidden) input.focus();
+            });
+
+            form.addEventListener('submit', async (e) => {
+              e.preventDefault();
+              await window.withBusy(sendBtn, 'Sending…', async () => {
+                try {
+                  const r = await fetch('/api/allergen-questions', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ dessert_id: d.dessert_id, question: input.value })
+                  });
+                  const data = await r.json();
+                  if (r.ok) {
+                    window.showMessage(data.message || 'Question sent.', 'success');
+                    form.reset();
+                    form.hidden = true;
+                    askBtn.setAttribute('aria-expanded', 'false');
+                  } else {
+                    window.showMessage(data.error || 'Could not send the question.', 'error');
+                  }
+                } catch {
+                  window.showMessage('Could not send the question. Check that the server is running.', 'error');
+                }
+              });
+            });
+
+            askBox.append(askBtn, form);
+            card.appendChild(askBox);
+          }
+
+          const ul = document.createElement('ul');
+          d.sizes.forEach(s => {
+            const li = document.createElement('li');
+            li.className = 'row';
+
+            const label = document.createElement('span');
+            label.textContent = s.label + ' · ' + window.money(s.price) +
+              (s.is_available ? '' : ' · unavailable');
+            li.appendChild(label);
+
+            if (user.role === 'customer' && s.is_available) {
+              const add = document.createElement('button');
+              add.type = 'button';
+              add.textContent = 'Add to cart';
+              add.addEventListener('click', () => addToCart(s, d));
+              li.appendChild(add);
+            }
+            ul.appendChild(li);
+          });
+          card.appendChild(ul);
+          section.appendChild(card);
+        });
+
+        box.appendChild(section);
+      });
+    })();
+  </script>
+</body>
+</html>

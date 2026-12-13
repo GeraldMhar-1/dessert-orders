@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orders · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header id="auth-bar"></header>
+  <script src="/auth.js"></script>
+
+  <main id="main">
+  <div class="page-head">
+    <h1>Orders</h1>
+    <p>The work queue, first. Open an order to see what it needs. A counter
+      order is at the end of the page.</p>
+  </div>
+  <p id="message"></p>
+
+  <nav class="quick-nav" aria-label="On this page">
+    <a href="#queue">Order queue</a>
+    <a href="#counter">New counter order</a>
+  </nav>
+
+  <section class="section" id="queue" aria-labelledby="queue-title">
+  <div class="section-head">
+    <h2 id="queue-title">Order queue</h2>
+    <p class="hint">The number on a tab is how many orders are in it.</p>
+  </div>
+
+  <div class="tabs" id="order-tabs" role="tablist" aria-label="Which orders to show">
+    <button type="button" role="tab" data-filter="open" aria-selected="true">Open <span class="count" data-count="open">–</span></button>
+    <button type="button" role="tab" data-filter="today" aria-selected="false">Due today <span class="count" data-count="today">–</span></button>
+    <button type="button" role="tab" data-filter="overdue" aria-selected="false">Overdue <span class="count" data-count="overdue">–</span></button>
+    <button type="button" role="tab" data-filter="unpaid" aria-selected="false">Unpaid <span class="count" data-count="unpaid">–</span></button>
+    <button type="button" role="tab" data-filter="refund" aria-selected="false">Refund owed <span class="count" data-count="refund">–</span></button>
+    <button type="button" role="tab" data-filter="all" aria-selected="false">All <span class="count" data-count="all">–</span></button>
+  </div>
+
+  <ul id="list" class="list"></ul>
+  </section>
+
+  <div id="details"></div>
+
+  <section class="section" id="counter" aria-labelledby="counter-title">
+  <div class="section-head">
+    <h2 id="counter-title">New counter order</h2>
+    <p class="hint">For a customer who is not logged in.</p>
+  </div>
+  <p>The order is saved as pending and you are the handler.</p>
+
+  <form id="customer-form">
+    <strong>Add a customer (if new)</strong>
+    <input id="c-first" placeholder="First name" required>
+    <input id="c-last" placeholder="Last name" required>
+    <input id="c-mi" placeholder="Middle initial" maxlength="1">
+    <input id="c-phone" placeholder="Phone" required>
+    <input id="c-address" placeholder="Address (optional)">
+    <button type="submit">Add customer</button>
+  </form>
+
+  <form id="order-form">
+    <label>Customer
+      <select id="o-customer" required></select>
+    </label>
+    <label>Dessert and size
+      <select id="o-size" required></select>
+    </label>
+    <input id="o-qty" type="number" min="1" max="100" value="1" required>
+    <input id="o-note" placeholder="Note for this line (optional)" maxlength="255">
+    <label>Hand over
+      <select id="o-fulfillment">
+        <option value="pickup">Pickup</option>
+        <option value="delivery">Delivery</option>
+      </select>
+    </label>
+    <input id="o-address" placeholder="Delivery address" maxlength="255">
+    <label>Needed by
+      <input id="o-due" type="datetime-local" required>
+    </label>
+    <button type="submit">Place order</button>
+  </form>
+  </section>
+
+  <script>
+    const msg = document.getElementById('message');
+    const details = document.getElementById('details');
+    let me = null;
+
+    const el = (tag, text) => {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+
+    function add(box, tag, text) {
+      const node = el(tag, text);
+      box.appendChild(node);
+      return node;
+    }
+
+    function localDate(value) {
+      return value ? new Date(value).toLocaleString() : '—';
+    }
+
+    // ---------------------------------------------------------------
+    // The order list
+    // ---------------------------------------------------------------
+    let currentFilter = 'open';
+
+    // The tab numbers come from one small query, so a staff member sees how
+    // busy the shop is without opening each tab.
+    async function loadCounts() {
+      try {
+        const res = await fetch('/api/orders/counts');
+        if (!res.ok) return;
+        const counts = await res.json();
+        document.querySelectorAll('#order-tabs [data-count]').forEach(span => {
+          const value = counts[span.dataset.count];
+          span.textContent = Number.isFinite(Number(value)) ? String(Number(value)) : '–';
+        });
+      } catch {
+        // The list still works; the numbers stay as they are.
+      }
+    }
+
+    async function loadOrders() {
+      const filter = currentFilter;
+      const list = document.getElementById('list');
+      window.showLoading(list);
+      loadCounts();
+
+      let res, rows;
+      try {
+        res = await fetch('/api/orders?filter=' + encodeURIComponent(filter));
+        rows = await res.json();
+      } catch {
+        window.showLoadError(list);
+        return;
+      }
+      list.textContent = '';
+
+      if (!res.ok) {
+        window.showLoadError(list);
+        window.showMessage(rows.error || 'Could not load the orders.', 'error');
+        return;
+      }
+      if (rows.length === 0) {
+        const li = el('li', filter === 'open'
+          ? 'No orders yet today. New orders appear here by themselves.'
+          : 'No orders in this list. Try another filter.');
+        li.className = 'empty';
+        list.appendChild(li);
+        return;
+      }
+
+      rows.forEach(o => {
+        const li = el('li');
+
+        const head = el('p', '# ' + o.order_id + ' · ' + o.customer_name + ' ');
+        head.className = 'row';
+        head.appendChild(window.statusBadge(o.status));
+        head.append(' · due ' + localDate(o.due_date) + ' ');
+        const money = el('span', window.money(o.total) +
+          ' · paid ' + window.money(o.paid) +
+          ' · balance ' + window.money(o.balance));
+        money.className = 'money';
+        head.appendChild(money);
+        li.appendChild(head);
+
+        const view = el('button', 'Open');
+        view.type = 'button';
+        view.className = 'btn-quiet';
+        view.addEventListener('click', () => showOrder(o.order_id));
+        li.appendChild(view);
+        list.appendChild(li);
+      });
+    }
+
+    // ---------------------------------------------------------------
+    // One order, with the staff actions
+    // ---------------------------------------------------------------
+    async function showOrder(id) {
+      window.showLoading(details);
+
+      let res, o;
+      try {
+        res = await fetch('/api/orders/' + id);
+        o = await res.json();
+      } catch {
+        window.showLoadError(details);
+        return;
+      }
+      details.textContent = '';
+
+      if (!res.ok) {
+        window.showLoadError(details);
+        window.showMessage(o.error || 'Could not load that order.', 'error');
+        return;
+      }
+
+      const title = add(details, 'h2', 'Order #' + o.order_id + ' ');
+      title.appendChild(window.statusBadge(o.status));
+      add(details, 'p', 'Placed ' + localDate(o.created_at) +
+        ' · due ' + localDate(o.due_date) + ' · ' + o.fulfillment_type);
+      if (o.status === 'cancelled') add(details, 'p', 'This order is cancelled. It stays cancelled.');
+
+      add(details, 'h3', 'Customer');
+      add(details, 'p', o.customer_name +
+        (o.user_id ? ' · has a login' : ' · no login'));
+      add(details, 'p', 'Phone: ' + (o.phone || '—'));
+      add(details, 'p', 'Address: ' + (o.address || '—'));
+      if (o.fulfillment_type === 'delivery') {
+        add(details, 'p', 'Deliver to: ' + (o.delivery_address || '—'));
+      }
+      if (o.handler_id) {
+        add(details, 'p', 'Handled by: ' +
+          [o.handler_first, o.handler_last].filter(Boolean).join(' '));
+      }
+
+      add(details, 'h3', 'Items');
+      const ul = el('ul');
+      o.items.forEach(i => {
+        const li = el('li');
+        li.appendChild(el('span', i.quantity + ' × ' + i.dessert + ' (' + i.label + ') @ ' +
+          window.money(i.unit_price) + ' = ' + window.money(i.line_total) +
+          (i.note ? ' — "' + i.note + '"' : '')));
+        // The allergens as they were when the order was placed.
+        const list = i.allergens || [];
+        const contains = list.filter(a => a.kind === 'contains').map(a => a.name);
+        const mayHave = list.filter(a => a.kind === 'may_contain').map(a => a.name);
+        const parts = [];
+        if (contains.length) parts.push('contains ' + contains.join(', '));
+        if (mayHave.length) parts.push('may contain ' + mayHave.join(', '));
+        const line = el('div', 'Allergens at the time of sale: ' +
+          (parts.length ? parts.join('; ') : 'none on file'));
+        line.className = 'item-allergens';
+        li.appendChild(line);
+        ul.appendChild(li);
+      });
+      details.appendChild(ul);
+
+      add(details, 'p', 'Subtotal: ' + window.money(o.subtotal));
+      if (Number(o.discount_amount) > 0) {
+        add(details, 'p', 'Discount: −' + window.money(o.discount_amount));
+      }
+      if (Number(o.delivery_fee) > 0) {
+        add(details, 'p', 'Delivery fee: ' + window.money(o.delivery_fee));
+      }
+      add(details, 'p', 'Total: ' + window.money(o.total) +
+        ' · Paid: ' + window.money(o.paid) +
+        ' · Balance: ' + window.money(o.balance));
+
+      add(details, 'h3', 'Payments');
+      if (o.payments.length === 0) {
+        add(details, 'p', 'No payments yet.');
+      } else {
+        const pl = el('ul');
+        o.payments.forEach(p => {
+          let line = window.money(p.amount) + ' · ' + p.method +
+            ' · ' + String(p.paid_date).slice(0, 10) +
+            ' · by ' + ([p.first_name, p.last_name].filter(Boolean).join(' ') || 'unknown');
+          if (p.reversal_of) line += ' · gives back payment #' + p.reversal_of;
+          if (p.reversed_by && p.reversed_by.length) {
+            line += ' · reversed by refund #' +
+              p.reversed_by.map(r => r.payment_id).join(', ');
+          }
+          pl.appendChild(el('li', line));
+        });
+        details.appendChild(pl);
+      }
+      const paidTotal = Number(o.paid);
+      if (o.status === 'cancelled' && paidTotal > 0) {
+        add(details, 'p', 'Money to give back: ' + window.money(paidTotal));
+      }
+
+      // Payments
+      if (o.status !== 'cancelled' && Number(o.balance) > 0) {
+        add(details, 'h3', 'Record a payment');
+        details.appendChild(paymentForm(o));
+      }
+
+      // Refunds, admin only, cancelled orders only
+      if (me.role === 'admin' && o.status === 'cancelled' && paidTotal > 0) {
+        add(details, 'h3', 'Record a refund');
+        details.appendChild(refundForm(o, paidTotal));
+      }
+
+      // A promo code on this order
+      if (!['cancelled', 'completed'].includes(o.status)) {
+        add(details, 'h3', 'Promo code');
+        details.appendChild(discountForm(o));
+      }
+
+      // The recipe goes out of the stock once the order is baking. It goes
+      // out once only, so after that the page says so instead of asking again.
+      if (['baking', 'ready', 'completed'].includes(o.status)) {
+        add(details, 'h3', 'Stock');
+        if (o.stock_drawn) {
+          const done = el('p');
+          done.append('Stock is already drawn for this order');
+          if (o.stock_drawn_at) {
+            done.append(' on ' + new Date(o.stock_drawn_at).toLocaleString());
+          }
+          done.append('. It is not drawn twice.');
+          details.appendChild(done);
+          const badge = el('span', 'Drawn');
+          badge.className = 'badge badge-ready';
+          details.appendChild(badge);
+        } else {
+          add(details, 'p', 'This draws every ingredient of the recipe, for the whole order. It can be done once.');
+          const draw = el('button', 'Draw stock for this order');
+          draw.type = 'button';
+          draw.className = 'btn-danger';
+          draw.addEventListener('click', () => drawStock(o.order_id, draw));
+          details.appendChild(draw);
+        }
+      }
+
+      // Status moves. The note is optional and goes into the history.
+      if (o.next_statuses.length > 0) {
+        add(details, 'h3', 'Change the status');
+        const note = el('input');
+        note.type = 'text';
+        note.id = 'status-note';
+        note.maxLength = 255;
+        note.placeholder = 'Note for the history (a reason is required to cancel)';
+        note.setAttribute('aria-label', 'Note for the status change');
+        details.appendChild(note);
+        const row = el('p');
+        o.next_statuses.forEach(status => {
+          const label = status === 'baking' ? 'Start baking'
+            : status === 'ready' ? 'Mark ready'
+            : status === 'completed' ? 'Mark completed'
+            : 'Cancel order';
+          const b = el('button', label);
+          b.type = 'button';
+          if (status === 'cancelled') b.className = 'btn-danger';
+          b.addEventListener('click', () => changeStatus(o, status, b, note));
+          row.append(b, ' ');
+        });
+        details.appendChild(row);
+      }
+
+      add(details, 'h3', 'Progress');
+      const tl = el('ul');
+      o.history.forEach(h => {
+        const to = h.to_status || h.status;
+        const move = h.from_status ? h.from_status + ' → ' + to : to;
+        const who = [h.employee_first, h.employee_last].filter(Boolean).join(' ') ||
+          h.changed_by_name || 'unknown';
+        const li = el('li', move + ' · ' + localDate(h.changed_at) + ' · by ' + who);
+        if (h.note) {
+          const line = el('div', '"' + h.note + '"');
+          line.className = 'item-note';
+          li.appendChild(line);
+        }
+        tl.appendChild(li);
+      });
+      details.appendChild(tl);
+    }
+
+    function paymentForm(o) {
+      const form = el('form');
+      const amount = el('input');
+      amount.type = 'number';
+      amount.min = '0.01';
+      amount.step = '0.01';
+      amount.value = Number(o.balance).toFixed(2);
+      amount.required = true;
+      amount.setAttribute('aria-label', 'Payment amount');
+
+      const method = methodSelect();
+      const pay = el('button', 'Record payment');
+      pay.type = 'submit';
+
+      form.append(amount, method, pay);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await window.withBusy(pay, 'Saving…', async () => {
+          try {
+            const r = await fetch('/api/orders/' + o.order_id + '/payments', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ amount: Number(amount.value), method: method.value })
+            });
+            const data = await r.json();
+            if (r.ok) {
+              window.showMessage(data.message || 'Payment recorded.', 'success');
+              showOrder(o.order_id);
+              loadOrders();
+            } else {
+              window.showMessage(data.error || 'Could not record the payment.', 'error');
+            }
+          } catch {
+            window.showMessage('Could not record the payment. Check that the server is running.', 'error');
+          }
+        });
+      });
+      return form;
+    }
+
+    function refundForm(o, paidTotal) {
+      const form = el('form');
+      const amount = el('input');
+      amount.type = 'number';
+      amount.min = '0.01';
+      amount.step = '0.01';
+      amount.max = paidTotal.toFixed(2);
+      amount.value = paidTotal.toFixed(2);
+      amount.required = true;
+      amount.setAttribute('aria-label', 'Refund amount');
+
+      const method = methodSelect();
+      const give = el('button', 'Give the money back');
+      give.type = 'submit';
+
+      // Which payment does this give back? Default: the latest one that no
+      // refund has touched yet.
+      const open = (o.payments || []).filter(p => Number(p.amount) > 0 &&
+        !(p.reversed_by && p.reversed_by.length));
+      const target = el('select');
+      target.setAttribute('aria-label', 'Which payment this refund gives back');
+      open.forEach(p => {
+        const opt = el('option', '#' + p.payment_id + ' · ' + window.money(p.amount) +
+          ' · ' + p.method + ' · ' + String(p.paid_date).slice(0, 10));
+        opt.value = String(p.payment_id);
+        target.appendChild(opt);
+      });
+      if (open.length === 0) {
+        const opt = el('option', 'No payment left to give back');
+        opt.value = '';
+        target.appendChild(opt);
+      } else {
+        amount.value = Math.min(paidTotal, Number(open[0].amount)).toFixed(2);
+      }
+      const which = el('label', 'Which payment does this give back?');
+      which.appendChild(target);
+      target.addEventListener('change', () => {
+        const p = open.find(x => String(x.payment_id) === target.value);
+        if (p) amount.value = Math.min(paidTotal, Number(p.amount)).toFixed(2);
+      });
+
+      form.append(amount, method, which, give);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await window.withBusy(give, 'Giving back…', async () => {
+          try {
+            const body = { amount: Number(amount.value), method: method.value };
+            if (target.value) body.reversal_of = Number(target.value);
+            const r = await fetch('/api/orders/' + o.order_id + '/refunds', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body)
+            });
+            const data = await r.json();
+            if (r.ok) {
+              window.showMessage(data.message || 'Refund recorded.', 'success');
+              showOrder(o.order_id);
+              loadOrders();
+            } else {
+              window.showMessage(data.error || 'Could not record the refund.', 'error');
+            }
+          } catch {
+            window.showMessage('Could not record the refund. Check that the server is running.', 'error');
+          }
+        });
+      });
+      return form;
+    }
+
+    function discountForm(o) {
+      const form = el('form');
+      const code = el('input');
+      code.placeholder = 'Code, e.g. HARVEST10';
+      code.maxLength = 30;
+      code.required = true;
+      code.setAttribute('aria-label', 'Promo code');
+
+      const apply = el('button', 'Apply code');
+      apply.type = 'submit';
+
+      form.append(code, apply);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await window.withBusy(apply, 'Checking…', async () => {
+          try {
+            const r = await fetch('/api/orders/' + o.order_id + '/discount', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ code: code.value })
+            });
+            const data = await r.json();
+            if (r.ok) {
+              window.showMessage(data.message
+                ? data.message + ' · −' + window.money(data.discount_amount)
+                : 'Code applied.', 'success');
+              showOrder(o.order_id);
+              loadOrders();
+            } else {
+              window.showMessage(data.error || 'Could not apply the code.', 'error');
+            }
+          } catch {
+            window.showMessage('Could not apply the code. Check that the server is running.', 'error');
+          }
+        });
+      });
+      return form;
+    }
+
+    async function drawStock(id, button) {
+      const yes = await window.confirmAction({
+        title: 'Draw the stock for order #' + id,
+        body: 'Every ingredient of the recipe is taken out of stock, for the whole order. This can be done only once for an order.',
+        ok: 'Yes, draw the stock',
+        danger: true
+      });
+      if (!yes) return;
+
+      await window.withBusy(button, 'Drawing…', async () => {
+        try {
+          const res = await fetch('/api/orders/' + id + '/use-stock', { method: 'POST' });
+          const data = await res.json();
+          if (res.ok) {
+            window.showMessage(data.message || 'Stock drawn.', 'success');
+            showOrder(id);
+          } else {
+            window.showMessage(data.error || 'Could not draw the stock.', 'error');
+            // The server knows the truth. Redraw the order either way, so a
+            // button that can no longer work does not stay on the page.
+            showOrder(id);
+          }
+        } catch {
+          window.showMessage('Could not draw the stock. Check that the server is running.', 'error');
+        }
+      });
+    }
+
+    function methodSelect() {
+      const method = el('select');
+      [['cash', 'Cash'], ['gcash', 'GCash'], ['bank transfer', 'Bank transfer']]
+        .forEach(([v, t]) => {
+          const opt = el('option', t);
+          opt.value = v;
+          method.appendChild(opt);
+        });
+      return method;
+    }
+
+    async function changeStatus(order, status, button, noteInput) {
+      const id = order.order_id;
+      const note = noteInput ? noteInput.value.trim() : '';
+
+      // A cancel must say why. The reason is saved in the history with the
+      // name of the person who did it.
+      if (status === 'cancelled' && !note) {
+        window.showMessage('Type the reason for cancelling this order first.', 'error');
+        if (noteInput) noteInput.focus();
+        return;
+      }
+      if (status === 'cancelled') {
+        const yes = await window.confirmAction({
+          title: 'Cancel order #' + id,
+          body: 'A cancelled order stays cancelled. Any stock already drawn for it goes back.',
+          ok: 'Yes, cancel order #' + id,
+          danger: true
+        });
+        if (!yes) return;
+      }
+
+      // The version this page loaded. If the order moved since, the server
+      // answers 409 and nothing is written.
+      const body = { status, version: order.version };
+      if (note) body.note = note;
+
+      await window.withBusy(button, status === 'cancelled' ? 'Cancelling…' : 'Saving…',
+        async () => {
+          try {
+            const res = await fetch('/api/orders/' + id + '/status', {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body)
+            });
+            const data = await res.json();
+            if (res.ok) {
+              window.showMessage(data.message || 'Status changed.', 'success');
+              showOrder(id);
+              loadOrders();
+            } else if (res.status === 409) {
+              // Keep the note the person typed; they reload when ready.
+              window.showMessage(data.error, 'error');
+            } else {
+              window.showMessage(data.error || 'Could not change the status.', 'error');
+            }
+          } catch {
+            window.showMessage('Could not change the status. Check that the server is running.', 'error');
+          }
+        });
+    }
+
+    // ---------------------------------------------------------------
+    // Counter order: customer, menu, order
+    // ---------------------------------------------------------------
+    async function loadCustomers(selectId) {
+      const res = await fetch('/api/customers');
+      const rows = await res.json();
+      const select = document.getElementById('o-customer');
+      select.textContent = '';
+      if (!res.ok) {
+        window.showMessage(rows.error || 'Could not load the customers.', 'error');
+        return;
+      }
+      rows.forEach(c => {
+        const opt = el('option', c.name + ' · ' + c.phone +
+          (c.username ? ' (login)' : ''));
+        opt.value = c.customer_id;
+        select.appendChild(opt);
+      });
+      if (selectId) select.value = String(selectId);
+    }
+
+    async function loadSizes() {
+      const res = await fetch('/api/menu');
+      const cats = await res.json();
+      const select = document.getElementById('o-size');
+      select.textContent = '';
+      if (!res.ok) {
+        window.showMessage(cats.error || 'Could not load the menu.', 'error');
+        return;
+      }
+
+      cats.forEach(c => {
+        const group = document.createElement('optgroup');
+        group.label = c.name;
+        c.desserts.forEach(d => {
+          d.sizes.filter(s => s.is_available).forEach(s => {
+            const opt = el('option',
+              d.name + ' (' + s.label + ') · ' + window.money(s.price));
+            opt.value = s.size_id;
+            group.appendChild(opt);
+          });
+        });
+        if (group.children.length > 0) select.appendChild(group);
+      });
+    }
+
+    document.getElementById('customer-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const body = {
+        first_name: document.getElementById('c-first').value,
+        last_name: document.getElementById('c-last').value,
+        middle_initial: document.getElementById('c-mi').value,
+        phone: document.getElementById('c-phone').value,
+        address: document.getElementById('c-address').value
+      };
+      const button = e.target.querySelector('button[type="submit"]');
+      await window.withBusy(button, 'Adding…', async () => {
+        try {
+          const res = await fetch('/api/customers', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          const data = await res.json();
+          if (res.ok) {
+            window.showMessage(data.message || 'Customer added.', 'success');
+            e.target.reset();
+            await loadCustomers(data.customer_id);
+          } else {
+            window.showMessage(data.error || 'Could not add the customer.', 'error');
+          }
+        } catch {
+          window.showMessage('Could not add the customer. Check that the server is running.', 'error');
+        }
+      });
+    });
+
+    document.getElementById('o-fulfillment').addEventListener('change', (e) => {
+      document.getElementById('o-address').hidden = e.target.value !== 'delivery';
+    });
+
+    document.getElementById('order-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const due = document.getElementById('o-due').value;
+      const body = {
+        customer_id: Number(document.getElementById('o-customer').value),
+        fulfillment_type: document.getElementById('o-fulfillment').value,
+        due_date: due,
+        delivery_address: document.getElementById('o-address').value,
+        items: [{
+          size_id: Number(document.getElementById('o-size').value),
+          quantity: Number(document.getElementById('o-qty').value),
+          note: document.getElementById('o-note').value
+        }]
+      };
+      const button = e.target.querySelector('button[type="submit"]');
+      await window.withBusy(button, 'Placing…', async () => {
+        try {
+          const res = await fetch('/api/orders', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          const data = await res.json();
+          if (res.ok) {
+            window.showMessage(data.message
+              ? data.message + ' #' + data.order_id
+              : 'Order placed.', 'success');
+            e.target.reset();
+            document.getElementById('o-address').hidden = true;
+            loadOrders();
+            showOrder(data.order_id);
+          } else {
+            window.showMessage(data.error || 'Could not place the order.', 'error');
+          }
+        } catch {
+          window.showMessage('Could not place the order. Check that the server is running.', 'error');
+        }
+      });
+    });
+
+    // ---------------------------------------------------------------
+    (async () => {
+      // Start the order list now, in parallel with the account check, so the
+      // page does not wait two times in a row.
+      const firstList = loadOrders();
+      me = await window.mePromise;
+      if (!me) return;
+      if (me.role === 'customer') {
+        document.querySelector('h1').textContent = 'Orders is for staff accounts';
+        document.getElementById('list').hidden = true;
+        document.getElementById('order-tabs').hidden = true;
+        document.querySelectorAll('h2, #customer-form, #order-form').forEach(n => {
+          n.hidden = true;
+        });
+        document.querySelector('.quick-nav').hidden = true;
+        window.showMessage('');
+        return;
+      }
+
+      document.getElementById('o-address').hidden = true;
+      // A sensible default: tomorrow at 10:00, the earliest common time.
+      const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      tomorrow.setHours(10, 0, 0, 0);
+      const pad = n => String(n).padStart(2, '0');
+      document.getElementById('o-due').value =
+        tomorrow.getFullYear() + '-' + pad(tomorrow.getMonth() + 1) + '-' +
+        pad(tomorrow.getDate()) + 'T' + pad(tomorrow.getHours()) + ':' +
+        pad(tomorrow.getMinutes());
+
+      // Tabs: click, or use the arrow keys like a normal tab strip.
+      const tabs = [...document.querySelectorAll('#order-tabs [role="tab"]')];
+      function pickTab(tab) {
+        tabs.forEach(t => t.setAttribute('aria-selected', String(t === tab)));
+        currentFilter = tab.dataset.filter;
+        document.getElementById('details').textContent = '';
+        loadOrders();
+      }
+      tabs.forEach((tab, i) => {
+        tab.addEventListener('click', () => pickTab(tab));
+        tab.addEventListener('keydown', (event) => {
+          if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+          event.preventDefault();
+          const step = event.key === 'ArrowRight' ? 1 : -1;
+          const next = tabs[(i + step + tabs.length) % tabs.length];
+          next.focus();
+          pickTab(next);
+        });
+      });
+
+      await Promise.all([firstList, loadCustomers(), loadSizes()]);
+
+      // A new order can arrive while the page sits open. Ask again when the
+      // person comes back to the tab.
+      window.onPageShown(() => loadOrders());
+    })();
+  </script>
+  </main>
+</body>
+</html>

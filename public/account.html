@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Account · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header id="auth-bar"></header>
+  <script src="/auth.js"></script>
+
+  <main id="main">
+    <h1>My account</h1>
+    <p id="message"></p>
+
+    <div id="profile" class="card"></div>
+
+    <section id="addresses" class="card" hidden>
+      <h2>My delivery addresses</h2>
+      <p class="muted" id="address-empty" hidden>You have no saved addresses yet.</p>
+      <ul id="address-list" class="list"></ul>
+      <h3 id="address-form-title">Add an address</h3>
+      <form id="address-form">
+        <label>Label (Home, Work…)
+          <input id="a-label" maxlength="30" required>
+        </label>
+        <label>Address
+          <input id="a-line" maxlength="255" required>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="a-default">
+          <span>Make it my default address</span>
+        </label>
+        <p>
+          <button type="submit">Save address</button>
+          <button type="button" id="a-cancel" class="btn-quiet" hidden>Cancel edit</button>
+        </p>
+      </form>
+    </section>
+
+    <h2>Change password</h2>
+    <p id="warning" class="warning" hidden>You must change your password before you
+      can use the other pages.</p>
+    <form id="pw-form">
+      <label>Current password
+        <input id="current" type="password" autocomplete="current-password" required>
+      </label>
+      <label>New password (8 or more characters)
+        <input id="new" type="password" autocomplete="new-password" minlength="8" required>
+      </label>
+      <label>Confirm new password
+        <input id="confirm" type="password" autocomplete="new-password" required>
+      </label>
+      <button type="submit">Change password</button>
+    </form>
+  </main>
+
+  <script>
+    (async () => {
+      const user = await window.mePromise;
+      if (!user) return;
+
+      if (user.must_change_password) document.getElementById('warning').hidden = false;
+
+      const box = document.getElementById('profile');
+      box.textContent = '';
+      const add = (tag, text) => {
+        const el = document.createElement(tag);
+        el.textContent = text;
+        box.appendChild(el);
+      };
+      add('p', 'Username: ' + user.username + ' · role: ' + user.role);
+      if (user.customer) {
+        const c = user.customer;
+        const name = [c.first_name, c.middle_initial ? c.middle_initial + '.' : '', c.last_name]
+          .filter(Boolean).join(' ');
+        add('p', 'Name: ' + name);
+        add('p', 'Phone: ' + c.phone);
+        if (c.address) add('p', 'Address: ' + c.address);
+        document.getElementById('addresses').hidden = false;
+        loadAddresses();
+      }
+    })();
+
+    // ---------------------------------------------------------------
+    // Saved delivery addresses
+    // ---------------------------------------------------------------
+    let addresses = [];
+    let editingId = null;
+
+    async function loadAddresses() {
+      try {
+        const res = await fetch('/api/my/addresses');
+        const data = await res.json();
+        if (!res.ok) {
+          window.showMessage(data.error || 'Could not load your addresses.', 'error');
+          return;
+        }
+        addresses = data;
+        drawAddresses();
+      } catch {
+        window.showMessage('Could not load your addresses. Check that the server is running.', 'error');
+      }
+    }
+
+    function drawAddresses() {
+      const ul = document.getElementById('address-list');
+      ul.textContent = '';
+      document.getElementById('address-empty').hidden = addresses.length > 0;
+
+      addresses.forEach(a => {
+        const li = document.createElement('li');
+        const text = document.createElement('p');
+        text.textContent = a.label + (a.is_default ? ' (default)' : '') + ': ' + a.line;
+        li.appendChild(text);
+
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'btn-quiet';
+        edit.textContent = 'Edit';
+        edit.addEventListener('click', () => startEdit(a));
+
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'btn-danger';
+        del.textContent = 'Delete';
+        del.addEventListener('click', () => removeAddress(a, del));
+
+        li.append(edit, ' ');
+        if (!a.is_default) {
+          const star = document.createElement('button');
+          star.type = 'button';
+          star.className = 'btn-quiet';
+          star.textContent = 'Make default';
+          star.addEventListener('click', () => makeDefault(a, star));
+          li.append(star, ' ');
+        }
+        li.appendChild(del);
+        ul.appendChild(li);
+      });
+    }
+
+    function startEdit(a) {
+      editingId = a.address_id;
+      document.getElementById('a-label').value = a.label;
+      document.getElementById('a-line').value = a.line;
+      document.getElementById('a-default').checked = a.is_default;
+      document.getElementById('address-form-title').textContent = 'Edit this address';
+      document.getElementById('a-cancel').hidden = false;
+      document.getElementById('a-label').focus();
+    }
+
+    function stopEdit() {
+      editingId = null;
+      document.getElementById('address-form').reset();
+      document.getElementById('address-form-title').textContent = 'Add an address';
+      document.getElementById('a-cancel').hidden = true;
+    }
+
+    document.getElementById('a-cancel').addEventListener('click', stopEdit);
+
+    document.getElementById('address-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const button = e.target.querySelector('button[type="submit"]');
+      const body = {
+        label: document.getElementById('a-label').value,
+        line: document.getElementById('a-line').value,
+        is_default: document.getElementById('a-default').checked
+      };
+      await window.withBusy(button, 'Saving…', async () => {
+        try {
+          const res = await fetch('/api/my/addresses' + (editingId ? '/' + editingId : ''), {
+            method: editingId ? 'PUT' : 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            window.showMessage(data.error || 'Could not save the address.', 'error');
+            return;
+          }
+          window.showMessage(data.message || 'Address saved.', 'success');
+          stopEdit();
+          loadAddresses();
+        } catch {
+          window.showMessage('Could not save the address. Check that the server is running.', 'error');
+        }
+      });
+    });
+
+    async function makeDefault(a, button) {
+      await window.withBusy(button, 'Saving…', async () => {
+        try {
+          const res = await fetch('/api/my/addresses/' + a.address_id, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ label: a.label, line: a.line, is_default: true })
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            window.showMessage(data.error || 'Could not set the default.', 'error');
+            return;
+          }
+          window.showMessage('Default address changed.', 'success');
+          loadAddresses();
+        } catch {
+          window.showMessage('Could not set the default. Check that the server is running.', 'error');
+        }
+      });
+    }
+
+    async function removeAddress(a, button) {
+      const yes = await window.confirmAction({
+        title: 'Delete "' + a.label + '"?',
+        body: 'This address is removed from your list. Orders you already placed keep the address they used.',
+        ok: 'Yes, delete it',
+        danger: true
+      });
+      if (!yes) return;
+      await window.withBusy(button, 'Deleting…', async () => {
+        try {
+          const res = await fetch('/api/my/addresses/' + a.address_id, { method: 'DELETE' });
+          const data = await res.json();
+          if (!res.ok) {
+            window.showMessage(data.error || 'Could not delete the address.', 'error');
+            return;
+          }
+          window.showMessage('Address removed.', 'success');
+          if (editingId === a.address_id) stopEdit();
+          loadAddresses();
+        } catch {
+          window.showMessage('Could not delete the address. Check that the server is running.', 'error');
+        }
+      });
+    }
+
+    document.getElementById('pw-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const newPw = document.getElementById('new').value;
+
+      if (newPw !== document.getElementById('confirm').value) {
+        window.showMessage('New passwords do not match', 'error');
+        return;
+      }
+
+      const button = e.target.querySelector('button[type="submit"]');
+      await window.withBusy(button, 'Saving…', async () => {
+        try {
+          const res = await fetch('/api/me/password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              current_password: document.getElementById('current').value,
+              new_password: newPw
+            })
+          });
+          const data = await res.json();
+          if (res.ok) {
+            window.showMessage(data.message || 'Password changed.', 'success');
+            e.target.reset();
+            document.getElementById('warning').hidden = true;
+            location.href = '/';
+          } else {
+            window.showMessage(data.error || 'Could not change the password.', 'error');
+          }
+        } catch {
+          window.showMessage('Could not change the password. Check that the server is running.', 'error');
+        }
+      });
+    });
+  </script>
+</body>
+</html>

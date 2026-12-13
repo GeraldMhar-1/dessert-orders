@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Purchases · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header id="auth-bar"></header>
+  <script src="/auth.js"></script>
+  <script src="/units.js"></script>
+
+  <main id="main">
+  <div class="page-head">
+    <h1>Purchases</h1>
+    <p>Record what you really paid. Type the quantity and pick its unit: grams
+      or kilograms, millilitres or litres, pieces. 1.5 kg is saved as 1500 g.
+      Then type the money paid for that line, whatever pack it came in. The
+      price of one use unit is worked out from those two numbers.</p>
+  </div>
+  <p id="message"></p>
+
+  <nav class="quick-nav" aria-label="On this page">
+    <a href="#record">Record a purchase</a>
+    <a href="#past">Past purchases</a>
+  </nav>
+
+  <section class="section" id="record" aria-labelledby="record-title">
+  <div class="section-head">
+    <h2 id="record-title">Record a purchase</h2>
+  </div>
+  <form id="purchase-form">
+    <label>Supplier
+      <select id="p-supplier">
+        <option value="">Unknown supplier (walk-in)</option>
+      </select>
+    </label>
+    <label>Date bought
+      <input id="p-date" type="date" required>
+    </label>
+    <label>Note (optional)
+      <input id="p-note" maxlength="255" placeholder="e.g. 2 bags of pecans">
+    </label>
+
+    <h3>Items</h3>
+    <div id="p-items"></div>
+    <button type="button" id="p-add-row">Add an item row</button>
+    <p id="p-total"></p>
+    <button type="submit">Save the purchase</button>
+  </form>
+
+  </section>
+
+  <section class="section" id="past" aria-labelledby="past-title">
+  <div class="section-head">
+    <h2 id="past-title">Past purchases</h2>
+    <p class="hint">A purchase can be deleted by an admin. The stock it added goes
+      with it.</p>
+  </div>
+  <div id="list"></div>
+  </section>
+
+  <script>
+    const msg = document.getElementById('message');
+    let me = null;
+    let ingredients = [];
+    let purchases = [];
+
+    const el = (tag, text) => {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    function add(box, tag, text) {
+      const node = el(tag, text);
+      box.appendChild(node);
+      return node;
+    }
+    function send(method, url, body) {
+      return fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      }).then(async r => ({ ok: r.ok, data: await r.json() }));
+    }
+    const UNIT_WORD = { g: 'gram', ml: 'millilitre', pc: 'piece' };
+
+    function money(value) {
+      const n = Number(value || 0);
+      const fixed = Math.abs(n).toFixed(2);
+      const dot = fixed.indexOf('.');
+      const whole = fixed.slice(0, dot).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      return (n < 0 ? '-₱' : '₱') + whole + fixed.slice(dot);
+    }
+    // A price per use unit: 4 decimals when it is a small part of a peso.
+    function unitPrice(value) {
+      const n = Number(value || 0);
+      // Zero is shown as money, with two decimals. Four decimals are only
+      // for a small price that is more than zero.
+      return '₱' + Math.abs(n).toFixed(n === 0 || Math.abs(n) >= 0.01 ? 2 : 4);
+    }
+    function today() {
+      const d = new Date();
+      const p = n => String(n).padStart(2, '0');
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+    }
+    // 900 g reads "900 g", 1.5 reads "1.5"
+    function amount(value) {
+      return String(Number(Number(value).toFixed(3)));
+    }
+
+    // ------------------------------------------------------------------
+    // The item rows of the form
+    // ------------------------------------------------------------------
+    function newRow() {
+      const box = document.getElementById('p-items');
+      const row = el('div');
+      row.className = 'purchase-row';
+
+      const select = el('select');
+      select.className = 'row-ingredient';
+      select.setAttribute('aria-label', 'Ingredient');
+      ingredients.filter(i => i.is_active).forEach(i => {
+        const o = el('option', i.name + ' (' + i.unit + ')');
+        o.value = i.ingredient_id;
+        select.appendChild(o);
+      });
+
+      const qty = el('input');
+      qty.type = 'number';
+      qty.min = '0.001';
+      qty.step = '0.001';
+      qty.className = 'row-qty';
+      qty.placeholder = 'Quantity';
+      qty.setAttribute('aria-label', 'Quantity');
+      qty.required = true;
+
+      // The amount can be typed in grams or in kilograms, and so on.
+      const unit = el('select');
+      unit.className = 'row-unit';
+      unit.setAttribute('aria-label', 'Unit of the quantity');
+
+      function refreshUnit() {
+        const chosen = ingredientOf(row);
+        const baseUnit = chosen ? chosen.unit : 'g';
+        unit.textContent = '';
+        window.unitChoices(baseUnit).forEach(c => {
+          const o = el('option', c.label);
+          o.value = c.unit;
+          unit.appendChild(o);
+        });
+      }
+
+      const cost = el('input');
+      cost.type = 'number';
+      cost.min = '0';
+      cost.step = '0.01';
+      cost.className = 'row-cost';
+      cost.placeholder = 'Money paid in ₱';
+      cost.setAttribute('aria-label', 'Money paid');
+      cost.required = true;
+
+      const line = el('p', 'Type a quantity and the money paid.');
+      line.className = 'row-price';
+
+      const remove = el('button', 'Remove this item');
+      remove.type = 'button';
+      remove.className = 'btn-danger btn-small';
+      remove.addEventListener('click', () => {
+        row.remove();
+        drawTotal();
+      });
+
+      const handler = () => drawRowPrice(row);
+      select.addEventListener('change', () => { refreshUnit(); handler(); });
+      unit.addEventListener('change', handler);
+      qty.addEventListener('input', handler);
+      cost.addEventListener('input', handler);
+
+      row.append(select, qty, unit, cost, remove, line);
+      box.appendChild(row);
+      refreshUnit();
+      drawRowPrice(row);
+      drawTotal();
+      return row;
+    }
+
+    function ingredientOf(row) {
+      const id = Number(row.querySelector('.row-ingredient').value);
+      return ingredients.find(i => i.ingredient_id === id) || null;
+    }
+
+    function rowParts(row) {
+      const ingredient = ingredientOf(row);
+      const typed = Number(row.querySelector('.row-qty').value);
+      const unit = row.querySelector('.row-unit').value;
+      const quantity = ingredient
+        ? window.toBaseUnit(typed, unit, ingredient.unit)
+        : typed;
+      return {
+        ingredient,
+        quantity,
+        totalCost: Number(row.querySelector('.row-cost').value)
+      };
+    }
+
+    // "₱90.00 for 900 g, so ₱0.10 per gram"
+    function drawRowPrice(row) {
+      const { ingredient, quantity, totalCost } = rowParts(row);
+      const line = row.querySelector('.row-price');
+      if (!ingredient || !(quantity > 0) || !(totalCost >= 0) ||
+          row.querySelector('.row-cost').value === '') {
+        line.textContent = 'Type a quantity and the money paid.';
+        return;
+      }
+      const each = totalCost / quantity;
+      line.textContent = money(totalCost) + ' for ' +
+        window.amountText(quantity, ingredient.unit) +
+        ', so ' + unitPrice(each) + ' per ' + UNIT_WORD[ingredient.unit];
+      drawTotal();
+    }
+
+    function drawTotal() {
+      const box = document.getElementById('p-items');
+      let total = 0;
+      let lines = 0;
+      box.querySelectorAll('.purchase-row').forEach(row => {
+        // An empty row is not an item yet. It has no money typed in it.
+        if (row.querySelector('.row-cost').value === '') return;
+        const { totalCost } = rowParts(row);
+        if (Number.isFinite(totalCost)) {
+          total += totalCost;
+          lines += 1;
+        }
+      });
+      document.getElementById('p-total').textContent =
+        lines === 0 ? 'No items yet.'
+          : lines + ' item' + (lines === 1 ? '' : 's') + ', total ' + money(total);
+    }
+
+    // ------------------------------------------------------------------
+    // Past purchases
+    // ------------------------------------------------------------------
+    function drawList() {
+      const box = document.getElementById('list');
+      box.textContent = '';
+      if (purchases.length === 0) {
+        const p = el('p', 'No purchases recorded yet. Add the first delivery above.');
+        p.className = 'empty';
+        box.appendChild(p);
+        return;
+      }
+
+      purchases.forEach(p => {
+        const section = el('section');
+        section.className = 'card';
+        const open = add(section, 'button',
+          p.purchased_on + ' · ' + (p.supplier_name || 'unknown supplier') +
+          ' · ' + p.item_count + ' item' + (Number(p.item_count) === 1 ? '' : 's') +
+          ' · ' + money(p.total) + ' · show items');
+        open.type = 'button';
+        open.addEventListener('click', () => {
+          const details = section.querySelector('.purchase-details');
+          details.hidden = !details.hidden;
+        });
+
+        const details = el('div');
+        details.className = 'purchase-details';
+        details.hidden = true;
+
+        if (p.note) add(details, 'p', 'Note: ' + p.note);
+        const ul = el('ul');
+        p.items.forEach(it => {
+          ul.appendChild(el('li',
+            it.name + ': ' + window.amountText(it.quantity, it.unit) +
+            ' · ' + money(it.total_cost) +
+            ' · ' + unitPrice(it.price_per_unit) + ' per ' + UNIT_WORD[it.unit]));
+        });
+        details.appendChild(ul);
+
+        if (me && me.role === 'admin') {
+          const del = el('button', 'Delete this purchase');
+          del.type = 'button';
+          del.className = 'btn-danger';
+          del.addEventListener('click', async () => {
+            const ok = await window.confirmAction({
+              title: 'Delete this purchase',
+              body: 'This purchase of ' + money(p.total) + ' is deleted. The stock it added is removed too, so the stock goes down.',
+              ok: 'Yes, delete this purchase',
+              danger: true
+            });
+            if (!ok) return;
+            await window.withBusy(del, 'Deleting…', async () => {
+              const r = await send('DELETE', '/api/purchases/' + p.purchase_id);
+              if (r.ok) {
+                window.showMessage(r.data.message || 'Purchase deleted.', 'success');
+                loadAll();
+              } else {
+                window.showMessage(r.data.error || 'Could not delete the purchase.', 'error');
+              }
+            });
+          });
+          details.appendChild(del);
+        } else {
+          add(details, 'p', 'Only an admin can delete a purchase.');
+        }
+
+        section.appendChild(details);
+        box.appendChild(section);
+      });
+    }
+
+    // ------------------------------------------------------------------
+    async function loadAll() {
+      const listBox = document.getElementById('list');
+      window.showLoading(listBox);
+
+      let resI, resS, resP, dataI, dataS, dataP;
+      try {
+        [resI, resS, resP] = await Promise.all([
+          fetch('/api/ingredients'), fetch('/api/suppliers'), fetch('/api/purchases')
+        ]);
+        dataI = await resI.json();
+        dataS = await resS.json();
+        dataP = await resP.json();
+      } catch {
+        window.showLoadError(listBox);
+        return;
+      }
+
+      if (!resI.ok) {
+        window.showLoadError(listBox);
+        window.showMessage(dataI.error || 'Could not load the ingredients.', 'error');
+        return;
+      }
+      if (!resS.ok) {
+        window.showLoadError(listBox);
+        window.showMessage(dataS.error || 'Could not load the suppliers.', 'error');
+        return;
+      }
+      if (!resP.ok) {
+        window.showLoadError(listBox);
+        window.showMessage(dataP.error || 'Could not load the purchases.', 'error');
+        return;
+      }
+
+      ingredients = dataI;
+      purchases = dataP;
+
+      // Staff and admin choose from the active suppliers only
+      const picker = document.getElementById('p-supplier');
+      const chosen = picker.value;
+      picker.textContent = '';
+      const unknown = el('option', 'Unknown supplier (walk-in)');
+      unknown.value = '';
+      picker.appendChild(unknown);
+      dataS.filter(s => s.is_active).forEach(s => {
+        const o = el('option', s.name);
+        o.value = s.supplier_id;
+        picker.appendChild(o);
+      });
+      picker.value = chosen;
+
+      if (ingredients.filter(i => i.is_active).length === 0) {
+        window.showMessage('Add an active ingredient before you record a purchase.', 'info');
+      }
+
+      drawList();
+    }
+
+    document.getElementById('p-add-row').addEventListener('click', () => newRow());
+
+    document.getElementById('purchase-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+
+      const rows = [...document.querySelectorAll('.purchase-row')];
+      const items = rows.map(row => {
+        const { ingredient, quantity, totalCost } = rowParts(row);
+        return {
+          ingredient_id: ingredient ? ingredient.ingredient_id : 0,
+          quantity,
+          total_cost: totalCost
+        };
+      });
+
+      const button = e.target.querySelector('button[type="submit"]');
+      await window.withBusy(button, 'Saving…', async () => {
+        const r = await send('POST', '/api/purchases', {
+          supplier_id: document.getElementById('p-supplier').value || null,
+          purchased_on: document.getElementById('p-date').value || null,
+          note: document.getElementById('p-note').value,
+          items
+        });
+        if (r.ok) {
+          window.showMessage(r.data.message || 'Purchase saved.', 'success');
+          document.getElementById('p-items').textContent = '';
+          document.getElementById('p-note').value = '';
+          document.getElementById('p-date').value = today();
+          newRow();
+          loadAll();
+        } else {
+          window.showMessage(r.data.error || 'Could not save the purchase.', 'error');
+        }
+      });
+    });
+
+    (async () => {
+      const first = loadAll();
+      me = await window.mePromise;
+      if (!me) return;
+      if (me.role === 'customer') {
+        document.querySelector('h1').textContent = 'Purchases is for staff accounts';
+        window.showMessage('Ask the shop about its prices.', 'info');
+        document.querySelectorAll('h2, form, #list').forEach(n => { n.hidden = true; });
+        return;
+      }
+      document.getElementById('p-date').value = today();
+      await first;
+      // Draw again now that the role is known, so an admin sees the buttons.
+      drawList();
+      newRow();
+    })();
+  </script>
+  </main>
+</body>
+</html>

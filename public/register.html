@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create account · Dessert Orders</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header id="auth-bar">
+    <a class="brand" href="/login.html">Dessert Orders</a>
+  </header>
+
+  <main id="main">
+    <h1>Create account</h1>
+    <p id="message"></p>
+
+    <form id="register-form">
+      <label>Username
+        <input id="username" required>
+      </label>
+      <label>Password (8 or more characters)
+        <input id="password" type="password" minlength="8" required>
+      </label>
+      <label>Last name
+        <input id="last" required>
+      </label>
+      <label>First name
+        <input id="first" required>
+      </label>
+      <label>Middle initial (optional)
+        <input id="mi" maxlength="1">
+      </label>
+      <label>Phone
+        <input id="phone" type="tel" required>
+      </label>
+      <p id="phone-warning" class="message message-warning" role="status" hidden></p>
+      <label>Address (optional)
+        <input id="address">
+      </label>
+      <button type="submit">Create account</button>
+    </form>
+
+    <p><a href="/login.html">Already have an account? Log in</a></p>
+  </main>
+
+  <script>
+    // No session yet, so this page does not load auth.js.
+    const msg = document.getElementById('message');
+    function say(text, kind) {
+      const k = kind === 'success' ? 'success' : 'error';
+      msg.className = 'message message-' + k;
+      msg.textContent = text;
+      msg.setAttribute('role', k === 'error' ? 'alert' : 'status');
+      msg.setAttribute('aria-live', k === 'error' ? 'assertive' : 'polite');
+      if (k === 'error') {
+        msg.tabIndex = -1;
+        msg.focus();
+      }
+    }
+
+    // A phone already on another customer is only a warning. The account
+    // is still made when the person submits.
+    async function checkPhone() {
+      const box = document.getElementById('phone-warning');
+      const phone = document.getElementById('phone').value.trim();
+      if (!phone) { box.hidden = true; return; }
+      try {
+        const res = await fetch('/api/check-phone', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone })
+        });
+        const data = await res.json();
+        box.hidden = !(res.ok && data.in_use);
+        if (data.shop_record) {
+          box.textContent = 'The shop already has a record for this phone ' +
+            'number. This account will keep the orders the shop took for it.';
+        } else {
+          box.textContent = 'That phone number is already used by another ' +
+            'customer. You can still create the account.';
+        }
+      } catch {
+        box.hidden = true;
+      }
+    }
+
+    document.getElementById('phone').addEventListener('blur', checkPhone);
+
+    document.getElementById('register-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await checkPhone();
+      const button = e.target.querySelector('button[type="submit"]');
+      const label = button.textContent;
+      button.disabled = true;
+      button.textContent = 'Creating…';
+      try {
+        const res = await fetch('/api/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: document.getElementById('username').value,
+            password: document.getElementById('password').value,
+            last_name: document.getElementById('last').value,
+            first_name: document.getElementById('first').value,
+            middle_initial: document.getElementById('mi').value,
+            phone: document.getElementById('phone').value,
+            address: document.getElementById('address').value
+          })
+        });
+        const data = await res.json();
+        if (res.ok && data.username) {
+          location.href = '/';
+        } else {
+          say(data.message || data.error || 'Could not create the account.');
+        }
+      } catch {
+        say('Could not create the account. Check that the server is running.');
+      } finally {
+        button.disabled = false;
+        button.textContent = label;
+      }
+    });
+  </script>
+</body>
+</html>
